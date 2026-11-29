@@ -1,6 +1,8 @@
 **Pachakutech × NVIDIA ACE / Omniverse Integration Plans**  
 *(Unidirectional first: Heatmap as Situated Stage + BYO Avatar Interface)*
 
+The implementation game plan is [`stage_for_ace.md`](stage_for_ace.md). Tickets, acceptance ids, and commit titles live there. The phase sketch below stays the why. The game plan keeps the Gaussian on the layer-shell and publishes a snapshot the Omniverse peer reads.
+
 ### 1. Expected Benefits
 
 **Shared benefits of the unidirectional approach**
@@ -158,5 +160,7 @@ Formalize a clean “Bring Your Own Avatar” path so the presence body can be e
 3. ACE BYO provider that consumes both the pose channel *and* the situated stage.
 
 This order keeps the unidirectional flow clean, reuses the same data contracts, and delivers visible value early while restoring the original BYO vision in a form that plays well with ACE.
+
+The ticket order, and the places this sketch is tightened, are [`stage_for_ace.md`](stage_for_ace.md).
 
 I can expand any section into more detailed technical specs (schemas, sequence diagrams, file layouts, or concrete adapter pseudocode) whenever you are ready.
