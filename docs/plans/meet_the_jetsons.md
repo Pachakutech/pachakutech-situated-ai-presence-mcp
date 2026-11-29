@@ -1,5 +1,7 @@
 # Jetson Integration for Pachakutech Presence
 
+The implementation game plan is [`greet_the_jetsons.md`](greet_the_jetsons.md). Tickets, acceptance ids, and commit titles live there. The directory sketch further down stays a sketch of the seams. The game plan keeps the code in the tree that already exists.
+
 ## Why Jetson
 
 Presence already matches how Jetson is meant to be used: zero-copy buffers, GPU-resident work, async perception, and a thin agent-facing contract. Integrating JetPack does not change the MCP tools or the Unix-socket protocol. It adds a high-performance edge target and forces cleaner seams around ingress and perception—seams that every other platform will reuse later.
@@ -138,4 +140,4 @@ Selection order: explicit env → runtime probe → safe default (current deskto
 5. Compositor backend for the target Jetson image.
 6. Optional DeepStream peer.
 
-That order delivers visible wins early (body on device, better camera), uses Jetson to justify the ingress/perception refactor, and leaves the agent contract untouched.
+That order delivers visible wins early (body on device, better camera), uses Jetson to justify the ingress/perception refactor, and leaves the agent contract untouched. The ticket order, and the places this sketch is tightened, are [`greet_the_jetsons.md`](greet_the_jetsons.md).
