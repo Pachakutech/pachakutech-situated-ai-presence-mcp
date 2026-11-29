@@ -53,7 +53,7 @@ export async function judge(query: string, span: string, io: CompleteIo = {}): P
 
 /** The caller holds the one completion slot. Throws when the call fails. */
 export async function completeUser(userText: string, io: CompleteIo = {}): Promise<string> {
-  return completePrompt(SYSTEM_PROMPT, userText, io, AbortSignal.timeout(3000));
+  return completePrompt(SYSTEM_PROMPT, userText, io, AbortSignal.timeout(120000));
 }
 
 /** One completion with the caller's prompt and signal. Throws when the call fails. */
