@@ -52,7 +52,7 @@ Most of the findings below are places where one of those four is missing.
 On a `SOCK_STREAM` socket, a non-blocking write that sends 4 KB of a 10 KB line has already put bytes on the wire. You can't drop it afterwards. The peer then receives half of line N glued to the front of line N+1. That is a decode error, and it loses both lines.
 
 Options, in order of preference:
-- **`SOCK_SEQPACKET` (or `SOCK_DGRAM`) on a Unix socket.** The kernel delivers or drops a whole message. This matches the "drop the line" semantics in the plan and gives free framing. It is also what the Argus socket in G2 already needs, since G2 sends "one datagram". Use one idiom for both.
+- **`SOCK_SEQPACKET` (or `SOCK_DGRAM`) on a Unix socket.** The kernel delivers or drops a whole message. This matches the "drop the line" semantics in the plan and gives free framing. It is also what the Argus socket in G2 already needs, since G2 sends "one datagram". Use one idiom for both. <- AB
 - **Keep `SOCK_STREAM`, with a one-slot pending buffer.** If a line is partly written, finish it before taking the next snapshot. If it can't finish within the next tick, close the connection and let the peer reconnect.
 - **Add a length prefix** so the peer can resync after a partial write.
 
@@ -93,7 +93,7 @@ Recommended:
 - Split the traffic into a **slow lane** and a **fast lane**:
   - Slow lane: heat and marks, at ≤10 Hz as planned.
   - Fast lane: `{talking, jawOpen, seat, aim center}`, a ~60-byte message at 30–60 Hz, from the same thread, with the same latest-wins slot. The overlay present rate may cap it. Check what `tick_avatar` runs at.
-- Better still for the mouth: send **timestamped jaw samples with an audio-playhead time** (monotonic time at which that sample is audible). The peer delays its own render by a fixed few frames and interpolates. That is the time-rectified version of "most recent output": the peer interpolates against its own clock instead of snapping to the last value.
+- Better still for the mouth: send **timestamped jaw samples with an audio-playhead time** (monotonic time at which that sample is audible). The peer delays its own render by a fixed few frames and interpolates. That is the time-rectified version of "most recent output": the peer interpolates against its own clock instead of snapping to the last value. <- AB
 - Whatever the rate, the peer should smooth `LookAtTarget` and `Seat` (a critically damped follow) and not jump at 10 Hz. ACE look-at graphs generally want a continuous target. **[verify]**
 
 ## Should fix
