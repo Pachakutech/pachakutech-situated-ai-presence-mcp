@@ -1,11 +1,12 @@
 # The situated presence
 
-This note records the system as it runs, October 2026. Documents under
-`docs/plans/` are the design history. Shader dispatch, and the bugs that
-were silent rather than loud, are in
-[`gpu-splat-pipeline.md`](gpu-splat-pipeline.md). The process split is in
-[`architecture.md`](architecture.md). The argument for the shape of the
-contract is in [`vision.md`](vision.md).
+This note records the body, the mark, and the speech as they run. Documents
+under `docs/plans/` are the design history. Shader dispatch, and the bugs
+that were silent rather than loud, are in
+[`gpu-splat-pipeline.md`](gpu-splat-pipeline.md). The processes and the
+sockets are in [`architecture.md`](architecture.md). How a person starts a
+tour is [`start_the_tour.md`](start_the_tour.md). The argument for the
+shape of the contract is in [`vision.md`](vision.md).
 
 The repository gives a local agent one body on the compositor the person
 is already looking at, and a small typed contract for putting a mark on
@@ -46,12 +47,14 @@ The residual on this machine has been a few times 10⁻⁷ metres. The
 this path. The avatar uploads finished positions. The rig is not reduced
 to 64 bones to fit that palette.
 
-**Ingress without a CPU copy in the steady state.** When the device and
-the compositor allow it, Hyprland exports a dma-buf and Vulkan imports
-it. The fallback is a shared-memory screencopy, reused, at about 10
-frames per second. The webcam is V4L2, YUYV, also imported as dma-bufs,
-and is not mapped for a CPU read. An older fullscreen capture exhausted
-Hyprland's memory. The surface stays the size of the disc.
+**Ingress.** The compositor path is `zwlr_screencopy_manager_v1`. When
+the device can import a dma-buf, the frame stays on the GPU. Otherwise
+the same screencopy lands in one reused shared-memory buffer, at about
+10 frames per second. The webcam is V4L2, YUYV, three buffers exported
+as dma-bufs, and is not mapped for a CPU read. The surface stays the
+size of the disc. An older fullscreen capture exhausted Hyprland's
+memory. Hyprland no longer offers `wlr_export_dmabuf`; the screencopy
+protocols are the ones this daemon binds.
 
 **Colour from the room, or a diagnostic palette.** With
 `PRESENCE_APPEARANCE_BAKE` unset, region colours are taken from the
@@ -141,10 +144,19 @@ that gate.
 
 The daemon copies its environment once, at start. Speech requires that
 copy to contain `PRESENCE_PIPER_MODEL`, `PRESENCE_RHUBARB_BIN`,
-`WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`. Exports made after start are
-invisible to it, and `presence speak` still returns success. Set them in
-the shell that launches the daemon. Do not put them in a shell rc on the
-daemon's behalf.
+`WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`. Rhubarb's `res/` directory
+sits beside that binary. Exports made after start are invisible to it,
+and `speak` still returns success. Set them in the shell that launches
+the daemon.
+
+`PRESENCE_APPEARANCE_BAKE` is read in that same copy. Unset, the body
+takes colour from the screen and the webcam. `1`, `true`, or `yes`
+draws the joint palette.
+
+`PRESENCE_LFM3_ENDPOINT` and `PRESENCE_LFM3_MODEL` belong to the sidecar
+process, the local completion client. The daemon does not read them.
+The tour driver is a child of the shell you start it from, so `DISPLAY`
+in that shell is the one the browser sees.
 
 ```bash
 presence daemon start
@@ -202,16 +214,18 @@ height. On the reference session that output is the Wayland screen,
 1920×1080. `hyprctl monitors` reports the size. `grim` photographs it,
 and `grim -g "x,y wxh"` crops.
 
-`presence locate` does that measurement for a phrase of words already
-on the glass. It asks the daemon for the latest screen-text message
-first. The message is one capture, stored as columns, and a query reads
-the latest complete one. The present thread does not wait for the
-recognizer. One hit inside the chosen window supplies the words. The
-method on that success is `screen-text-memory`. The crop is photographed
-again before a tint, and a quiet message, two hits, or a failed crop
-continues with the screenshot of the window. `presence screen-text`
-prints the message. The words stay in the process for about eight
-seconds, and the book is cleared when the session is hidden.
+`locate` does that measurement for a phrase of words already on the
+glass. It asks the daemon for the latest screen-text message first. The
+worker reads the whole output as a page (`tesseract --psm 3 tsv`), posts
+one message of columns, and a query reads the latest complete one. The
+present thread does not wait for the recognizer. One hit inside the
+chosen window supplies the words. The method on that success is
+`screen-text-memory`. The crop is read again before a tint, and a quiet
+message, two hits, or a failed crop continues with the screenshot of the
+window. `screen-text` prints the message. The words stay in the process
+for about eight seconds, and the book is cleared when the session is
+hidden. A tour reads the words whose centers sit inside the latched
+viewer. The sampler itself still runs on the whole output.
 
 ### Annotating the reply
 
@@ -243,17 +257,22 @@ each other's heels, which is the ordinary gap between clips. When those
 sentences have been said, the page scrolls and the next tint goes up,
 and the next sentences begin after that box is up. On the web the open
 tab's find brings the phrase into view. The browser's highlight is
-cleared before the photograph. One photograph is the box. When that
-photograph does not contain the phrase, the locator waits for the screen
-to settle and photographs once more. A second miss stands. A line sitting
-high or low moves eighty pixels and is photographed again. A phrase the
-find does not see stops the search. The first read waits half a second,
-so a window that has just appeared or just moved is there for the check.
-The tint comes down while the page moves, and the new box goes up when
-the crop passes. A miss leaves the tint down. The voice continues. The
-tint stays for the passage and drops when that passage ends. Its safety
-cap is about as long as the words. A single `query`, with no cues, remains
-the one-passage call, and that tint defaults to 90 seconds.
+cleared before the photograph. One photograph is the box. A miss is
+tried again after the page has had 1.5 seconds to settle. A second miss
+stands. A phrase the find does not see stops the search. The first read
+waits half a second, so a window that has just appeared or just moved is
+there for the check. The tint comes down while the page moves, and the
+new box goes up when the crop passes. A miss leaves the tint down. The
+voice continues. The tint stays for the passage and drops when that
+passage ends. Its safety cap is about as long as the words. A single
+`query`, with no cues, remains the one-passage call, and that tint
+defaults to 90 seconds.
+
+A research tour is a different find. The driver opens the parked page.
+The box is a later screen-text reading of the quote, and that path does
+not photograph the window. The hands and the three starts are
+[`start_the_tour.md`](start_the_tour.md). While she is speaking, the
+arms follow the live highlight, as the gesture section above describes.
 
 ```bash
 presence highlight-and-speak "$id" --source web --uri "$url" \
@@ -276,9 +295,9 @@ not replace the body with that cloud. `addArtifact` holds a local
 not fetch a URL. A description with no path holds an empty slot. Twenty
 is the cap. Passing a cloud in does not retarget the avatar.
 
-`presence avatar rest`, `jaw`, `walk`, and `morph` are debug controls on
-the default body. They do not require a presence id. They are not part
-of the six-tool contract.
+`avatar rest`, `jaw`, `walk`, and `morph` are debug controls on the
+default body. They do not require a presence id. They sit outside the
+agent tools.
 
 ## What is still open
 

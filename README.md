@@ -1,12 +1,14 @@
 # Pachakutech Presence
 
 A local agent is given one body on the compositor the person is already
-using, and six typed actions for marking that screen and speaking
-through the body. The package is the MCP binding, the `presence` CLI,
-and a Linux x86_64 daemon that owns Vulkan and Wayland. The account of
-what that daemon actually does is
-[`docs/situated-presence.md`](docs/situated-presence.md). Read it before
-the notes under `docs/plans/`.
+using, and a typed contract for marking that screen, speaking through
+the body, and walking a tour of the pages it cited. The package is the
+MCP binding, the `presence` CLI, and a Linux x86_64 daemon that owns
+Vulkan and Wayland. The account of what that daemon actually does is
+[`docs/situated-presence.md`](docs/situated-presence.md). The processes
+and the sockets are [`docs/architecture.md`](docs/architecture.md). How
+a person starts a tour is [`docs/start_the_tour.md`](docs/start_the_tour.md).
+Read those before the notes under `docs/plans/`.
 
 ![Situated presence](docs/assets/nomind.jpg)
 
@@ -20,7 +22,9 @@ the notes under `docs/plans/`.
   reconstructed on the GPU and checked against a CPU oracle at startup.
   The rig is not cut down to the 64-bone palette used for ordinary
   splat clouds.
-- Screen and webcam enter as dma-bufs when the device allows it. Body
+- Screen capture is `zwlr_screencopy`. The frame stays a dma-buf when
+  the device can import one, and falls back to a reused shared-memory
+  copy. The webcam is V4L2, YUYV, also imported as dma-bufs. Body
   colour is sampled from those images. `PRESENCE_APPEARANCE_BAKE=1`
   draws the joint palette instead, and is read only at process start.
 - The discs occlude one another. Depth is tested and written. The
@@ -37,8 +41,8 @@ the notes under `docs/plans/`.
   and the body yaws about two degrees.
 
 Shader history is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
-The process split is [`docs/architecture.md`](docs/architecture.md).
 The reason the contract looks like this is [`docs/vision.md`](docs/vision.md).
+The pose the device wears is [`docs/control-surface.md`](docs/control-surface.md).
 
 ## The blackboard
 
@@ -83,7 +87,9 @@ The daemon copies its environment once, at start. The shell that runs
 `PRESENCE_RHUBARB_BIN`, `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`. Rhubarb's
 `res/` directory sits beside the rhubarb binary. A variable exported
 after start does not reach the process, and `speak` still returns
-success.
+success. `PRESENCE_LFM3_ENDPOINT` and `PRESENCE_LFM3_MODEL` are read by
+the sidecar process, not by the daemon. `DISPLAY` is the shell that
+runs `tour-drive`, because that process opens the browser.
 
 ```bash
 presence daemon start
@@ -112,17 +118,17 @@ reply. `query` is the passage to find on the page, a phrase or
 sentence, and finds the first passage before any audio. Later passages
 move with the sentence clips. On the web the open tab's find brings the
 phrase into view. The browser's highlight is cleared before the
-photograph. One photograph is the box. When that photograph does not contain the phrase, the locator waits for the screen to settle and photographs once more. A second miss stands. A line sitting high or low moves
-eighty pixels and is photographed again. Our tint uses that box. A
-phrase the find does not see stops the search. A PDF is searched in its
-text layer, and Evince turns to that page. `--page` wins when the call
-names one. Evince's search highlight stays off. A terminal, an editor,
-and a document window are one read of the glass already up. The document
-reader does not send keys. The tint comes down while the page moves, and
-the new box goes up when the crop passes. A miss leaves the tint down.
-The voice continues, and the tint stays up until the voice ends. The
-safety cap is about as long as the words. During the quiet between clips
-the next passage is found. The binding rules are in
+photograph. One photograph is the box. A miss is tried again after the
+page has had 1.5 seconds to settle. A second miss stands. The tint uses
+that box. A phrase the find does not see stops the search. A PDF is
+searched in its text layer, and Evince turns to that page. `--page` wins
+when the call names one. Evince's search highlight stays off. A terminal,
+an editor, and a document window are one read of the glass already up.
+The document reader does not send keys. The tint comes down while the
+page moves, and the new box goes up when the crop passes. A miss leaves
+the tint down. The voice continues. The tint stays for the passage and
+drops when that passage ends. The safety cap is about as long as the
+words. The binding rules are in
 [Annotating the reply](docs/situated-presence.md#annotating-the-reply).
 `highlight-query` is the same find and tint with no speech. Stdout is one JSON object: the locate box,
 `highlight.status`, and, when it speaks, `speak.status`. `--source` is
@@ -153,13 +159,12 @@ daemon restart drops every live id. `highlight-and-speak` and
 `highlight-query` are the fused path. `locate` still returns the box
 alone.
 
-The same proposals exist as MCP tools: `spawnPresence`,
-`animatePresence`, `manifestHighlight`, `retirePresence`, `addArtifact`,
-`retireArtifact`, `locateScreenRegion` (find a phrase, return UV, do not
-mark), `highlightAndSpeak` (find, tint, speak, one rate-limit tick), and
-`manifestHighlightFromQuery` (find and tint, no speech). A locate failure
-inside either fused tool does not tint and does not speak. Full schemas
-are in [`src/index.ts`](src/index.ts).
+The same proposals exist as MCP tools. The binding registers the full
+list in [`src/index.ts`](src/index.ts). A locate failure inside either
+fused tool does not tint and does not speak. The project tools are how
+a tour is asked for. The hands on the glass are the person's: yellow is
+skip, green is accept, red is deny.
+
 Expected motion, the corner rule, and the camera are written out in
 [`docs/situated-presence.md`](docs/situated-presence.md). A one-page
 printing of the contract is
@@ -176,6 +181,46 @@ printing of the contract is
 | `retirePresence` | instanced | Ends it and frees the slot |
 | `addArtifact` | instanced | Holds a local `.splat` or `.ply`. The file is read by the daemon. The cloud is not the avatar |
 | `retireArtifact` | instanced | Drops a held cloud |
+| `showCitations` | project | Creates the project from quotes, waits for the map, selects loci, and leaves the tour at `awaitingStart` |
+| `createProject` | project | Opens a project of public URLs. A path is refused |
+| `queryProject` | project | Reads sources, loci, and the register: skip, accept, deny |
+| `startProjectTour` | project | Asks the daemon to start. The reply waits for the person's confirm |
+| `addSources` | project | Adds public URLs |
+| `exportProject` | project | Writes the bibliography files the daemon returns |
+| `listPhraseFlags` | read | Reads the session ledger. It is empty after a daemon restart. The project remains |
+| `createPresenceTask` | task | Opens a session task. The client does not write the hand |
+| `queryPresenceTask` | task | Reads that task |
+| `cancelPresenceTask` | task | Dismisses it. Phrase rows stay |
+
+The screen-text worker reads the whole output as a page
+(`tesseract --psm 3 tsv`). A tour keeps the words inside the latched
+viewer. `presence screen-text` prints the latest message.
+
+## A research tour
+
+The walk is the same once the loci are stored. Three doors get there.
+[`docs/start_the_tour.md`](docs/start_the_tour.md) is the procedure.
+
+- **A frontier model** in the conversation calls `showCitations`. You
+  confirm with `presence tour-start <projectId>` and leave
+  `presence tour-drive <projectId> --presence <id>` running.
+- **Citations you write yourself** are the same commands, via
+  `presence show-citations <file>`. No model is required. A local path
+  in that file is refused.
+- **The browser popup** sends the tabs you check, and an assertion when
+  you type one. That path needs the daemon and `presence sidecar listen`
+  with `PRESENCE_LFM3_ENDPOINT` and `PRESENCE_LFM3_MODEL` pointed at a
+  local completion server. `presence bridge-install` registers the
+  native host. The popup stores the project and asks the sidecar to
+  compile. The driver walks loci that are already stored. The citations
+  file is the start that stores them.
+
+`presence sidecar '{"op":"map", ...}'` writes a model object you already
+formed onto `sidecar.sock`. It does not call the completion server. A
+`draftProject` of public URLs is stored as a draft, and a draft waits
+for `confirmProject` on `command.sock` before its pages are fetched.
+The CLI does not wrap that confirm. The walk that opens the window is
+`show-citations`, then `tour-start`, then `tour-drive`.
 
 The MCP process applies a policy gate before the socket: 1.5 seconds
 between calls to the same tool, at most three presences, at most twenty
@@ -268,6 +313,8 @@ The MCP server is a child of the agent CLI, on stdio, on this machine.
 It inherits the desktop session, including `WAYLAND_DISPLAY`,
 `XDG_RUNTIME_DIR`, and `DBUS_SESSION_BUS_ADDRESS`. A systemd unit would
 have to be given that environment on purpose. This process does not.
+The sidecar and `tour-drive` are further processes in that same session.
+The daemon is the one that owns the GPU.
 
 The binding knows the schema. The daemon knows the device. They exchange
 one JSON object per line and no buffers. That boundary is described in

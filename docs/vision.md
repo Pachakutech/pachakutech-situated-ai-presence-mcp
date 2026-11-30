@@ -1,26 +1,28 @@
 # Why this exists
 
-## The near-term thing: a missing layer for local models
+## The near-term thing: a body for a model on this machine
 
-Right now, if you're running an open-weight model locally — Llama, Gemma,
-Qwen — you can talk to it, and it can call tools. What it can't do
-is perceive anything in or project anything into your perceptual space.
-There's no persistent visual or spatial memory it can hold, nothing it can manifest for you to
-see, no local equivalent of what cloud products like DeepMind's Astra do with a camera
-and a screen. Every product that does this today is cloud-first and
-closed-weight — you can't point your own model at it.
+A model running on this machine can talk, and it can call tools. It has
+no place on the compositor the person is already looking at. It cannot
+put a mark on a sentence, turn toward that mark, or speak in the room.
+The services that do put a figure on a camera and a screen ship their
+own weights and their own account. A model whose weights you chose has
+had nowhere to stand.
 
-That's the gap this fills: a common, open-source, local-first,
-open-weight-model-ready multimodal presence layer. The MCP Binding and the
-Presence Daemon in this repo are the beginning of that — the part that lets
-a locally running model hold state across a conversation (`spawnPresence`,
-`addArtifact`) and act into the user's space (`manifestHighlight`, `animatePresence`) through a
-contract any agent CLI can already speak.
+This repository is that place. It is open source, it runs locally, and
+the contract is one any agent CLI already speaks. The MCP binding and
+the presence daemon let a model hold a presence across a conversation
+(`spawnPresence`, `addArtifact`) and act on the glass
+(`manifestHighlight`, `animatePresence`, and a tour of the pages it
+cited). The people it is for are the ones already running models on
+hardware they control.
 
-This is not built as a counterweight to Astra but as a different starting
-point aimed at a different population: people already running models
-locally, on hardware they control, who currently have nowhere to plug that
-model in past a text prompt.
+A tour can be driven by the model in the conversation, by a citations
+file with no model in the loop, or by the browser popup with a local
+completion endpoint. Those three starts are
+[`start_the_tour.md`](start_the_tour.md). The local endpoint is a
+sidecar process. The daemon does not call it, and the sidecar does not
+hold the body.
 
 ## The longer arc: semantic interfaces are a bridge, not the destination
 
@@ -29,11 +31,11 @@ including this one — works the same way: an agent describes an action in
 words, matches it against a written schema, and a function runs. In that
 translation step, the world gets flattened into language before an agent can
 act on it, and what the agent "does" is a call to a named function, not an
-act of perception. Manifestations OTOH are a perceptual contract: typed,
-inspectable, reviewable--governing subsymbolic, high-dimensional representations of reality.
+act of perception. A manifestation is a perceptual contract: typed,
+inspectable, and reviewable, over a high-dimensional representation of
+the room.
 
-That translation step isn't going away soon, and nothing here tries to
-remove it early. But it's a bridge, not the end state:
+That translation step is the contract that ships, and it is a bridge toward a later one.
 Contemporary research around world models that predict and act in
 continuous, high-dimensional latent space — rather than a lossy text
 description of the world — points at a different destination: models that
@@ -78,17 +80,20 @@ a Temporal Resource Ledger--the context in which other Actors form observations
 and store feedback.
 
 **Where the code is today.** The registry in `daemon/src/registry.rs`
-is the shared state, in one process, on one socket that accepts more
-than one client. The binding connects when the daemon is up
-(`src/daemonClient.ts`) and falls back to `daemonStub.ts` otherwise.
-Caps still live in the per-session policy gate, so two MCP processes do
-not yet share one budget. They do share the body: the daemon has one,
-and the first live presence is given it. The pipeline stays up after
-the smoke tick. The disc is on the compositor, the screen and the
-webcam are imported, and speech plus the `Point` clip are the motion.
-Screen text is a perceptual-memory actor beside that ingress. A worker
-posts one frame-coherent message of the words on the glass when the
+is the shared state, in the daemon, on `presence.sock`, which accepts
+more than one client. `command.sock` is the person's confirm and notes.
+`sidecar.sock` is where a local model may draft. The binding connects
+when the daemon is up (`src/daemonClient.ts`) and falls back to
+`daemonStub.ts` otherwise. Caps still live in the per-session policy
+gate, so two MCP processes do not yet share one budget. They do share
+the body: the daemon has one, and the first live presence is given it.
+The pipeline stays up after the smoke tick. The disc is on the
+compositor, the screen and the webcam are imported, and speech plus the
+`Point` clip are the motion. Screen text is a worker beside that
+ingress. It posts one message of the words on the glass when the
 recognizer finishes, and locate reads the latest complete message. The
-present tick does not wait for it.
+present tick does not wait for it. A project of sources outlives a
+restart. The hands on a highlight are the person's.
 That behaviour is written in
-[`situated-presence.md`](situated-presence.md), not in this essay.
+[`situated-presence.md`](situated-presence.md) and
+[`architecture.md`](architecture.md), not in this essay.

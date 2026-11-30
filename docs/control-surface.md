@@ -2,12 +2,17 @@
 
 A presence is a pose a person can read. The breath, the gesture, the
 jaw, the yaw, and the seat are that pose. Fifty thousand Gaussians are
-a picture of it, and they are the wrong object to ask a clip, a later
-writer, or someone reading a log to produce. The same cut shows up in
-other work from the week this was designed. A model is trained on a
-short label. A renderer is handed simple shapes and allowed to make
-them look like a world. The auditable object is the small one. Here
-the small object is the pose, and the device is what wears it.
+a picture of it. The auditable object is the pose. The device is what
+wears it.
+
+The person drives a different, smaller surface. On a tour the hands are
+skip, accept, and deny: yellow, green, and red. Those rows are physical
+input, tier T0. `tour-start`, a note, and `docmap` travel on
+`command.sock`. The sockets and the tiers are
+[`architecture.md`](architecture.md). The three ways to open a tour are
+[`start_the_tour.md`](start_the_tour.md). What follows is the pose the
+figure wears while that tour is up, and the bytes that leave the CPU
+each tick.
 
 The picture has a contract that already existed. An ordinary cloud
 arrives as finished splats, each one rigid, or bound into a palette of
@@ -32,10 +37,14 @@ is the 220-pixel disc. The clock is 33 ms.
    mark, the arm command is an angle in the `Point` clip and the yaw
    command is `aim_yaw` of that angle, at most a quarter turn. With
    speech and no mark, the arms go to frame 20 and back and the yaw
-   peaks at two degrees. Otherwise both commands are 0.
-4. `skeleton_pose` samples `Breathe` across a 4-second period and
-   copies ten arm joints from `Point` at the aim time: both upper arms,
-   both lower arms, and both wrists. The spine stays on the breath.
+   peaks at two degrees. Otherwise both commands are 0. The springs are
+   critically damped at 5/3 rad/s, a settle of about 2400 milliseconds.
+   She holds the middle of a highlight for five seconds, then travels
+   the corner arc over 15.
+4. `skeleton_pose` samples `Breathe` across a 60-second period and
+   copies ten arm joints from `Point` at the aim time: both segments of
+   each upper arm, both segments of each lower arm, and both wrists.
+   The spine stays on the breath.
 5. The jaw, when the speech track or a manual weight has opened it, is
    one extra local rotation on the jaw joint. The axis and the 25°
    limit come from the manifest. This export has no morph targets. The
