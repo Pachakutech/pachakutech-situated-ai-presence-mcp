@@ -17,23 +17,40 @@ The notes under `docs/plans/` are future and completed plans.
 
 ![Situated presence](docs/assets/nomind.jpg)
 
-## What's in the box:
+## An asynchronous "blackboard" of event-synchronized multi-rate GPU channels backed by thin messages
 
-- An asynchronous "blackboard" of event-synchronized multi-rate GPU channels backed by thin messages:
+Each GPU actor posts a frame-coherent, immutable message on its own channel
+when its work finishes, replacing the previous one; readers--other
+channels or the renderer--take the latest complete message:
 
-| Channel                         | Typical Rate                                                      | Primary Producer                                                       | Primary Consumer(s)                                                                           | Coherence Unit                                           | 
-|---------------------------------|-------------------------------------------------------------------|------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|----------------------------------------------------------|
-| OCR / Screen-Text               | ~2.5 s                                                            | Tesseract worker                                                       | Locate, tours                                                                                 | One full capture                                         |
-| UI Heatmap                      | ~10 Hz                                                            | Capture + placement                                                    | Seat selection, Omniverse                                                                     | Heat grid + stamps                                       | 
-| Avatar Pose                     | 30 Hz                                                             | Pose tick / control surface                                            | Expansion, ACE adapter                                                                        | Pose record                                              |
-| Presence Expansion              | 30 Hz                                                             | avatar_expand.comp                                                     | Projection                                                                                    | Finished splat cloud                                     |
-| Gaussian Splatting              | Present rate                                                      | Projection + raster                                                    | Compositor / output                                                                           | Projected discs                                          |
-| Camera Ego Pose                 | TBD (planned)                                                     | Tracking / webcam                                                      | Aim, 3D projection, stage                                                                     | Pose + intrinsics                                        |
-| **Supporting Channels** |                                                                   |                                                                        |                                                                                               |                                                          |
-| Screen Capture / Ingress        | ~10 Hz (or dma-buf rate; up to present rate when available)       | Compositor screencopy path (zwlr_screencopy + optional dma-buf import) | Heatmap, appearance sampling, OCR worker, future Jetson vision nodes, Omniverse stage texture | One full (or region) frame + timestamp                   |
-| Webcam Ingress                  | Camera native rate (often 15–30 Hz)                               | V4L2 / dma-buf webcam path                                             | Face-region appearance, future ego-pose / attention, Jetson vision or face pipelines          | One camera frame + timestamp                             |
-| Voice / Speech Bundle           | Asynchronous (posts on completion; typically seconds)             | Piper + Rhubarb pipeline (out-of-process)                              | Pose tick (jaw / viseme), audio playback, future ACE Audio2Face                               | Complete utterance bundle (audio + cues + face track)    |
-| Mark / Highlight State          | Event-driven (on highlight / locate / tour commands) + fade timer | Highlight / locate / tour logic                                        | Heatmap (hot stamps), gesture aim, tint layer, Omniverse annotations                          | Set of active rectangles + remaining duration + aim flag |
+| Channel                  | Typical Rate                                                      | Primary Producer                                                       | Primary Consumer(s)                                                                           | Coherence Unit                                           | 
+|--------------------------|-------------------------------------------------------------------|------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|----------------------------------------------------------|
+| OCR / Screen-Text        | ~2.5 s                                                            | Tesseract worker                                                       | Locate, tours                                                                                 | One full capture                                         |
+| UI Heatmap               | ~10 Hz                                                            | Capture + placement                                                    | Seat selection, Omniverse                                                                     | Heat grid + stamps                                       | 
+| Avatar Pose              | 30 Hz                                                             | Pose tick / control surface                                            | Expansion, ACE adapter                                                                        | Pose record                                              |
+| Presence Expansion       | 30 Hz                                                             | avatar_expand.comp                                                     | Projection                                                                                    | Finished splat cloud                                     |
+| Gaussian Splatting       | Present rate                                                      | Projection + raster                                                    | Compositor / output                                                                           | Projected discs                                          |
+| Camera Ego Pose          | TBD (planned)                                                     | Tracking / webcam                                                      | Aim, 3D projection, stage                                                                     | Pose + intrinsics                                        |
+| **Supporting Channels**  |                                                                   |                                                                        |                                                                                               |                                                          |
+| Screen Capture / Ingress | ~10 Hz (or dma-buf rate; up to present rate when available)       | Compositor screencopy path (zwlr_screencopy + optional dma-buf import) | Heatmap, appearance sampling, OCR worker, future Jetson vision nodes, Omniverse stage texture | One full (or region) frame + timestamp                   |
+| Webcam Ingress           | Camera native rate (often 15–30 Hz)                               | V4L2 / dma-buf webcam path                                             | Face-region appearance, future ego-pose / attention, Jetson vision or face pipelines          | One camera frame + timestamp                             |
+| Voice / Speech Bundle    | Asynchronous (posts on completion; typically seconds)             | Piper + Rhubarb pipeline (out-of-process)                              | Pose tick (jaw / viseme), audio playback, future ACE Audio2Face                               | Complete utterance bundle (audio + cues + face track)    |
+| Mark / Highlight State   | Event-driven (on highlight / locate / tour commands) + fade timer | Highlight / locate / tour logic                                        | Heatmap (hot stamps), gesture aim, tint layer, Omniverse annotations                          | Set of active rectangles + remaining duration + aim flag |
+
+The split is the G-buffer idea, applied to compute state. A G-buffer
+keeps albedo, normal, and depth for one frame. Here a channel keeps the
+columns of one pass, each with their own clocks: the words on the glass, the heat cells, or the
+pose.
+
+The intersection between the low- and high-dimensional data is non-blocking:
+CPU processes write to a buffer the next reader samples. The avatar makes that
+read during the expand(pose?) pass: One dispatch binds the current tick's skin matrices
+and morph weights, with the mesh channels beside them, and writes one
+finished splat per sample. Locate reads the screen-text channel,
+which, among other inputs, informs the heatmap which Placement reads.
+The voice posts when the line is ready, and the tick polls that message.
+
+## The contract
 
 - A layer-shell disc, 220 pixels on a side, idle and with a presence.
   It takes no pointer input and reserves no layout space. A
@@ -64,33 +81,6 @@ The notes under `docs/plans/` are future and completed plans.
 Shader history is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
 The reason the contract looks like this is [`docs/vision.md`](docs/vision.md).
 The pose the device wears is [`docs/control-surface.md`](docs/control-surface.md).
-
-## The blackboard
-
-Each actor posts a frame-coherent message on its own channel when its
-work finishes. Inside a message, every value comes from that one pass.
-Where the message is a table, the columns are a structure of arrays and
-they share one length. A newer message replaces the previous one whole.
-A reader takes the latest complete message. The tick carries on while a
-writer is still working.
-
-The split is the G-buffer idea, applied to compute state. A G-buffer
-keeps albedo, normal, and depth for one frame. Here a channel keeps the
-columns of one pass: the words on the glass, the heat cells, or the
-pose. The channels keep their own clocks. On this panel the screen-text
-pass takes about two and a half seconds, the capture clock is 100 ms,
-and the pose tick is 33 ms.
-
-The CPU writes the buffer the next reader samples. For the body, that
-reader is the expand pass. One dispatch binds this tick's skin matrices
-and morph weights, with the mesh channels beside them, and writes one
-finished splat per sample. Locate reads the screen-text channel.
-Placement reads the heat. The voice posts when the line is ready, and
-the tick polls that message.
-
-That is the blackboard, and the writers are asynchronous. The snapshot
-a reader binds is the latest coherent message on the channel it asked
-for.
 
 ## The control surface
 
