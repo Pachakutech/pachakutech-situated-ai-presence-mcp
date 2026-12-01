@@ -225,7 +225,7 @@ test("a declared glass box logs the query and the union", () => {
     console.error = prior;
   }
   assert.deepEqual(seen, [
-    '[glass] lc-a "alpha one" lines "alpha one stays" .. "alpha one stays" union 140x18 at 20,200',
+    '[glass] lc-a "alpha one" lines "alpha one" .. "alpha one" union 90x18 at 20,200',
   ]);
   assert.equal(
     glassDeclareLine("lc-1", 'known as "the effect"', "Inductive effect", "known as the inductive effect.", {
@@ -491,4 +491,73 @@ test("a stored hand on another row keeps its color", () => {
       ["lc-eyes", "green"],
     ],
   );
+});
+
+const wide = { w: 1920, h: 1080 };
+
+function columns(words: { text: string; x: number; y: number; w: number; h: number }[]): Line[] {
+  return linesFromColumns(
+    words.map((word) => word.text),
+    words.map((word) => word.x),
+    words.map((word) => word.y),
+    words.map((word) => word.w),
+    words.map((word) => word.h),
+  );
+}
+
+test("the glass bar is the verse beside a wider sidebar", () => {
+  const y = 567;
+  const h = 12;
+  const verse = ["This", "is", "the", "dead", "land"].map((text, i) => ({
+    text,
+    x: 1083 + i * 48,
+    y,
+    w: 40,
+    h,
+  }));
+  const verseRight = verse[4].x + verse[4].w;
+  const sidebar = { text: "Awyns", x: verseRight + 90, y, w: 220, h };
+  assert.ok(sidebar.w > verse.reduce((sum, word) => sum + word.w, 0));
+  const seen: string[] = [];
+  const prior = console.error;
+  console.error = ((line?: unknown) => {
+    seen.push(String(line));
+  }) as typeof console.error;
+  let marks: ReturnType<typeof glassMarks> = [];
+  try {
+    marks = glassMarks(
+      [{ phraseId: "lc-dead", opening: "This is the dead land", hand: "skip", current: true }],
+      columns([...verse, sidebar]),
+      wide,
+    );
+  } finally {
+    console.error = prior;
+  }
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].u, 1083 / wide.w);
+  assert.equal(marks[0].v, y / wide.h);
+  assert.equal(marks[0].w, (verseRight - 1083) / wide.w);
+  assert.equal(marks[0].h, h / wide.h);
+  assert.ok(sidebar.x >= marks[0].u * wide.w + marks[0].w * wide.w);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /This is the dead land/);
+  assert.equal(seen[0].includes(sidebar.text), false);
+});
+
+test("a gap of 79 stays in the phrase", () => {
+  const y = 400;
+  const h = 14;
+  const heads = ["This", "is", "the", "dead"].map((text, i) => ({ text, x: 100 + i * 50, y, w: 40, h }));
+  const dead = heads[3];
+  const land = { text: "land", x: dead.x + dead.w + 79, y, w: 36, h };
+  const marks = glassMarks(
+    [{ phraseId: "lc-dead", opening: "This is the dead land", hand: "skip", current: true }],
+    columns([...heads, land]),
+    wide,
+  );
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].u, 100 / wide.w);
+  assert.equal(marks[0].v, y / wide.h);
+  assert.equal(marks[0].w, (land.x + land.w - 100) / wide.w);
+  assert.equal(marks[0].h, h / wide.h);
 });

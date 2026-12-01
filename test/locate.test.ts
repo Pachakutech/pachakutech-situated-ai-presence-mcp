@@ -618,3 +618,31 @@ test("a passage whose end stays off the glass fails twice without a scroll", asy
   assertNoScroll(again.logs);
   assert.equal(again.finds, 1);
 });
+
+test("a passage keeps the stanza and loses the side column", () => {
+  const word = (text: string, x: number, y: number, w: number): Word => ({ x, y, w, h: 16, text, conf: 90 });
+  const lines: Line[] = [
+    { words: [word("hooded", 80, 100, 60), word("hordes", 150, 100, 70), word("Awyns", 400, 100, 200)] },
+    {
+      words: [
+        word("swarming", 80, 128, 70),
+        word("over", 160, 128, 40),
+        word("endless", 210, 128, 60),
+        word("plains", 280, 128, 50),
+      ],
+    },
+    { words: [word("falling", 80, 156, 60), word("towers", 150, 156, 60)] },
+  ];
+  const run = findRun(lines, passageQuery);
+  assert.equal(typeof run, "object");
+  if (run === "ambiguous" || !run) return;
+  const box = unionBox(lines, run, 0, { w: 1920, h: 1080 });
+  assert.ok(box);
+  if (!box) return;
+  const inside = (x: number, y: number) => x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
+  assert.equal(inside(80, 100), true);
+  assert.equal(inside(150, 156), true);
+  assert.equal(inside(280, 128), true);
+  assert.equal(inside(400, 100), false);
+  assert.ok(400 >= box.x + box.w);
+});

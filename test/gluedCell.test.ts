@@ -19,14 +19,14 @@ function row(y: number, texts: string[], w?: number): Line {
 test("one glued cell matches the verse, and the run is that line", () => {
   const lines = [row(640, ["Welarelthelballow/men;"], 220)];
   const run = findRun(lines, VERSE);
-  assert.deepEqual(run, { start: 0, end: 0 });
+  assert.deepEqual(run, { start: 0, end: 0, from: 0, to: 1 });
   if (run === "ambiguous" || !run) return;
   assert.deepEqual(unionBox(lines, run, 0, SCREEN), { x: 40, y: 640, w: 220, h: 16 });
 });
 
 test("five separate cells still match through the first walk", () => {
   const lines = [row(640, ["We", "are", "the", "hollow", "men"])];
-  assert.deepEqual(findRun(lines, VERSE), { start: 0, end: 0 });
+  assert.deepEqual(findRun(lines, VERSE), { start: 0, end: 0, from: 0, to: 4 });
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../src/locate/core.ts"), "utf8");
   const body = src.slice(src.indexOf("export function findRun"), src.indexOf("function cluster"));
   const tokenAt = body.indexOf("allPhrases");
@@ -86,7 +86,7 @@ test("two glued alignments at the same cost stay ambiguous, and the mark is abse
 
 test("a passage fits each anchor, and a glued anchor uses the same fit", () => {
   const split = [row(100, ["we", "are", "the"]), row(140, ["hollowmen"])];
-  assert.deepEqual(findRun(split, "we are the ... hollow men"), { start: 0, end: 1 });
+  assert.deepEqual(findRun(split, "we are the ... hollow men"), { start: 0, end: 1, from: 0, to: 3 });
   const glued = [row(100, ["wearethe"]), row(140, ["hollowmen"])];
-  assert.deepEqual(findRun(glued, "we are the ... hollow men"), { start: 0, end: 1 });
+  assert.deepEqual(findRun(glued, "we are the ... hollow men"), { start: 0, end: 1, from: 0, to: 1 });
 });

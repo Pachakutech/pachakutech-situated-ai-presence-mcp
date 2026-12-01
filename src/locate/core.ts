@@ -14,7 +14,8 @@ export type Line = { words: Word[] };
 
 export type Box = { x: number; y: number; w: number; h: number };
 
-export type Run = { start: number; end: number };
+/** `from` and `to` are the winning hit's token indexes. A line range leaves them unset. */
+export type Run = { start: number; end: number; from?: number; to?: number };
 
 export type SeekAction = { type: "accept" } | { type: "fail"; error: "quote_not_found" };
 
@@ -136,10 +137,11 @@ export function pageWords(words: Word[]): Word[] {
   return dropLeftPunct(dropRightMargin(kept));
 }
 
+/** Both columns stay. A line number and a leading mark still leave. The wider-side cut stays in `pageWords`. */
 export function prepareLines(words: Word[]): Line[] {
   const lines = groupLines(words.filter((w) => !isChromeWord(w.text)));
   return lines
-    .map((line) => ({ words: pageWords(line.words) }))
+    .map((line) => ({ words: dropLeftPunct(dropRightMargin(line.words)) }))
     .filter((line) => line.words.length > 0);
 }
 
@@ -194,17 +196,21 @@ function tokenCost(ocr: string, query: string): number | null {
   return dist;
 }
 
-type Seq = { line: number; tok: string };
+type Seq = { line: number; word: number; tok: string };
 
+/** One entry per token, in the line's word order. A cell of several tokens shares one word index. */
 function sequence(lines: Line[]): Seq[] {
   const seq: Seq[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    for (const tok of tokens(lineText(lines[i]))) seq.push({ line: i, tok });
+  for (let line = 0; line < lines.length; line++) {
+    const words = lines[line].words;
+    for (let word = 0; word < words.length; word++) {
+      for (const tok of tokens(words[word].text)) seq.push({ line, word, tok });
+    }
   }
   return seq;
 }
 
-type Hit = { start: number; end: number; cost: number };
+type Hit = { start: number; end: number; cost: number; taken: number[] };
 
 /** Half or more of the quote's words are exact. A slip does not count. */
 function halfPresent(present: number, total: number): boolean {
@@ -225,12 +231,14 @@ function matchPhrase(seq: Seq[], from: number, phrase: string[]): Hit | null {
   let qi = 1;
   let skipped = 0;
   let end = from;
+  const taken = [from];
   for (let i = from + 1; i < seq.length && qi < phrase.length; i++) {
     const step = tokenCost(seq[i].tok, phrase[qi]);
     if (step !== null) {
       qi++;
       skipped = 0;
       end = i;
+      taken.push(i);
       cost += step;
       if (step === 0) present++;
     } else if (++skipped > (qi === 1 ? OPENING_SKIP : PHRASE_SKIP)) {
@@ -238,7 +246,7 @@ function matchPhrase(seq: Seq[], from: number, phrase: string[]): Hit | null {
     }
   }
   if (qi !== phrase.length || !halfPresent(present, phrase.length)) return null;
-  return { start: from, end, cost };
+  return { start: from, end, cost, taken };
 }
 
 function allPhrases(seq: Seq[], phrase: string[]): Hit[] {
@@ -259,7 +267,16 @@ function pickRun(seq: Seq[], hits: Hit[]): Run | "ambiguous" | null {
   for (const hit of hits) if (hit.cost < best) best = hit.cost;
   const winners = hits.filter((hit) => hit.cost === best);
   if (winners.length > 1) return "ambiguous";
-  return { start: seq[winners[0].start].line, end: seq[winners[0].end].line };
+  const hit = winners[0];
+  const run: Run = {
+    start: seq[hit.start].line,
+    end: seq[hit.end].line,
+    from: hit.start,
+    to: hit.end,
+  };
+  // The tokens the alignment accepted. The run's own fields stay the line range and the span.
+  Object.defineProperty(run, "taken", { value: hit.taken });
+  return run;
 }
 
 /** The words the viewer's find is asked for. A passage uses the opening phrase. */
@@ -468,7 +485,9 @@ function gluedPhrases(cells: Cell[], phrase: string[]): Hit[] {
       }
     }
     if (!best) continue;
-    hits.push({ start: cells[start].seqStart, end: cells[best.cell].seqEnd, cost: best.cost });
+    const taken: number[] = [];
+    for (let token = cells[start].seqStart; token <= cells[best.cell].seqEnd; token++) taken.push(token);
+    hits.push({ start: cells[start].seqStart, end: cells[best.cell].seqEnd, cost: best.cost, taken });
     start = best.cell;
   }
   return hits;
@@ -499,7 +518,14 @@ export function findRun(lines: Line[], query: string): Run | "ambiguous" | null 
   const pairs: Hit[] = [];
   for (const left of lefts) {
     const right = rights.find((hit) => hit.start > left.end && seq[hit.end].line - seq[left.start].line < PASSAGE_LINES);
-    if (right) pairs.push({ start: left.start, end: right.end, cost: left.cost + right.cost });
+    if (right) {
+      pairs.push({
+        start: left.start,
+        end: right.end,
+        cost: left.cost + right.cost,
+        taken: [...left.taken, ...right.taken],
+      });
+    }
   }
   return pickRun(seq, pairs);
 }
@@ -510,12 +536,100 @@ function cluster(lines: Line[], start: number, end: number): Word[] {
   return words;
 }
 
+function hasSpan(run: Run): run is Run & { from: number; to: number } {
+  return typeof run.from === "number" && typeof run.to === "number";
+}
+
+function acceptedWords(run: Run, seq: Seq[]): Set<string> {
+  const taken = (run as { taken?: readonly number[] }).taken;
+  const keys = new Set<string>();
+  const mark = (token: number) => {
+    const entry = seq[token];
+    if (entry) keys.add(`${entry.line}:${entry.word}`);
+  };
+  if (taken) {
+    for (const token of taken) mark(token);
+    return keys;
+  }
+  if (run.from !== undefined) mark(run.from);
+  if (run.to !== undefined) mark(run.to);
+  return keys;
+}
+
+function splitAtGap(line: Line, indexes: number[]): number[][] {
+  if (!indexes.length) return [];
+  const ordered = [...indexes].sort((a, b) => line.words[a].x - line.words[b].x || a - b);
+  const pieces: number[][] = [[ordered[0]]];
+  for (let i = 1; i < ordered.length; i++) {
+    const prev = line.words[ordered[i - 1]];
+    const next = line.words[ordered[i]];
+    if (next.x - (prev.x + prev.w) >= COLUMN_GAP) pieces.push([ordered[i]]);
+    else pieces[pieces.length - 1].push(ordered[i]);
+  }
+  return pieces;
+}
+
+function horizontal(line: Line, indexes: number[]): { left: number; right: number } {
+  let left = Infinity;
+  let right = -Infinity;
+  for (const index of indexes) {
+    const word = line.words[index];
+    left = Math.min(left, word.x);
+    right = Math.max(right, word.x + word.w);
+  }
+  return { left, right };
+}
+
+/**
+ * Words that own a token in the hit. A column gap splits one line into pieces.
+ * A piece stays when it holds a token the alignment accepted, when it is the
+ * only piece on that line, or when its span meets a kept piece on the line above.
+ */
+function wordsOfRun(lines: Line[], run: Run & { from: number; to: number }): Word[] {
+  const seq = sequence(lines);
+  const from = Math.min(run.from, run.to);
+  const to = Math.max(run.from, run.to);
+  const accepted = acceptedWords(run, seq);
+  const owned = new Map<number, number[]>();
+  const seen = new Set<string>();
+  for (let token = from; token <= to && token < seq.length; token++) {
+    if (token < 0) continue;
+    const entry = seq[token];
+    const key = `${entry.line}:${entry.word}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const list = owned.get(entry.line);
+    if (list) list.push(entry.word);
+    else owned.set(entry.line, [entry.word]);
+  }
+  const kept: Word[] = [];
+  let previous: { left: number; right: number }[] = [];
+  for (let line = run.start; line <= run.end && line < lines.length; line++) {
+    const pieces = splitAtGap(lines[line], owned.get(line) ?? []);
+    const staying: { left: number; right: number }[] = [];
+    for (const piece of pieces) {
+      const holds = piece.some((index) => accepted.has(`${line}:${index}`));
+      const span = horizontal(lines[line], piece);
+      const meets = previous.some((prior) => span.left < prior.right && prior.left < span.right);
+      if (!holds && pieces.length !== 1 && !meets) continue;
+      staying.push(span);
+      for (const index of piece) kept.push(lines[line].words[index]);
+    }
+    previous = staying;
+  }
+  return kept;
+}
+
+function barWords(lines: Line[], run: Run): Word[] {
+  return hasSpan(run) ? wordsOfRun(lines, run) : cluster(lines, run.start, run.end);
+}
+
 /**
  * The box is the matched ink. `pad` is added only when a caller passes it.
  * The default is 0. Only the window clamps the box.
  */
 export function unionBox(lines: Line[], run: Run, pad: number, bounds: { w: number; h: number }): Box | null {
-  const words = cluster(lines, run.start, run.end);
+  const words = barWords(lines, run);
   if (!words.length) return null;
   let top = Math.min(...words.map((w) => w.y)) - pad;
   let bottom = Math.max(...words.map((w) => w.y + w.h)) + pad;
@@ -638,7 +752,7 @@ export function queryInBlob(blob: string, query: string): boolean {
     .map((part) => tokens(part))
     .filter((part) => part.length > 0);
   if (!parts.length) return false;
-  const seq = tokens(blob).map((tok) => ({ line: 0, tok }));
+  const seq = tokens(blob).map((tok, word) => ({ line: 0, word, tok }));
   return parts.every((phrase) => allPhrases(seq, phrase).length > 0);
 }
 
@@ -647,14 +761,20 @@ export function cropOk(blob: string, query: string, neighbors: string[]): boolea
   return !neighbors.some((line) => leaksLine(blob, line));
 }
 
+function wordsOnLine(lines: Line[], run: Run, index: number): Word[] {
+  if (!hasSpan(run)) return pageWords(lines[index].words);
+  const bar = wordsOfRun(lines, run);
+  return bar.filter((word) => lines[index].words.includes(word));
+}
+
 export function matchedText(lines: Line[], run: Run): string {
   const bits: string[] = [];
-  for (let i = run.start; i <= run.end; i++) bits.push(lineText({ words: pageWords(lines[i].words) }));
+  for (let i = run.start; i <= run.end; i++) bits.push(lineText({ words: wordsOnLine(lines, run, i) }));
   return bits.join(" ");
 }
 
 export function meanConfidence(lines: Line[], run: Run): number {
-  const words = cluster(lines, run.start, run.end).filter((w) => w.conf >= 0);
+  const words = barWords(lines, run).filter((w) => w.conf >= 0);
   if (!words.length) return 0;
   const mean = words.reduce((sum, w) => sum + w.conf, 0) / words.length / 100;
   return Math.min(1, Math.max(0, mean));
@@ -703,8 +823,8 @@ function placeGlass(hits: GlassMark[], locus: GlassLocus, lines: Line[], screen:
   if (!run || run === "ambiguous") return;
   const box = unionBox(lines, run, 0, screen);
   if (!box || screen.w <= 0 || screen.h <= 0) return;
-  const first = lineText({ words: pageWords(lines[run.start].words) });
-  const last = lineText({ words: pageWords(lines[run.end].words) });
+  const first = lineText({ words: wordsOnLine(lines, run, run.start) });
+  const last = lineText({ words: wordsOnLine(lines, run, run.end) });
   console.error(glassDeclareLine(locus.phraseId, locus.opening, first, last, box));
   hits.push({
     phraseId: locus.phraseId,
