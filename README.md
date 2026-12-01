@@ -202,7 +202,7 @@ The CLI does not wrap that confirm. The walk that opens the window is
 
 ## Manifesting and marking
 
-### How the avatar is drawn
+### How the default avatar is drawn
 
 The pose row of the blackboard is the control surface. It is the small
 record the daemon computes so the GPU can draw her. Every 33 ms, while
