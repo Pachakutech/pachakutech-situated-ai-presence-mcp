@@ -39,7 +39,7 @@ indirect but audited communication between models--but the truly exciting progre
 the inclusion of greater intelligence within the daemon itself: Our OCR, avatar posing, presence expansion,
 gaussian splatting and the UI heatmap operate as an asynchronous "blackboard"
 of event-synchronized multi-rate GPU channels backed by a thin control contract.
-Camera ego pose is the next of those channels. It is not open yet.
+Camera ego pose is the next of those channels, due to be opened as we expand to mobile.
 
 ## The longer arc: semantic interfaces are a bridge, not the destination
 
