@@ -1,27 +1,39 @@
 # The control surface
 
-A presence is a pose a person can read. The breath, the gesture, the
-jaw, the yaw, and the seat are that pose. Fifty thousand Gaussians are
-a picture of it. The auditable object is the pose. The device is what
-wears it.
+The control surface is the pose channel of the blackboard. It is the
+small record the daemon computes so the GPU can draw the figure. A
+client sends `speak` and `highlight`. The daemon turns those into this
+record. The client does not send joints.
 
-The person drives a different, smaller surface. On a tour the hands are
-skip, accept, and deny: yellow, green, and red. Those rows are physical
-input, tier T0. `tour-start`, a note, and `docmap` travel on
-`command.sock`. The sockets and the tiers are
-[`architecture.md`](architecture.md). The three ways to open a tour are
-[`start_the_tour.md`](start_the_tour.md). What follows is the pose the
-figure wears while that tour is up, and the bytes that leave the CPU
-each tick.
+Every 33 ms, while she is on screen, the record holds five things:
 
-The picture has a contract that already existed. An ordinary cloud
-arrives as finished splats, each one rigid, or bound into a palette of
-64 dual quaternions. Projection draws that. This skeleton has 181
-joints, and each sample belongs to a triangle of the proxy. The expand
-is how this body meets that contract. The CPU multiplies the pose out
-into skin matrices. One compute dispatch rebuilds every sample on its
-deformed triangle and stores a finished splat in the same buffer
-projection already reads.
+- **Breath.** Where she is in the idle clip, a 60-second loop.
+- **Gesture.** Which frame of `Point` her arms are on. A visible
+  highlight picks the angle. With speech and no mark, the arms go out
+  to frame 20 and back.
+- **Jaw.** How open the mouth is, from the speech cues, or from a
+  manual debug weight. This export has no viseme morphs, so the weight
+  array is empty and the jaw is one extra rotation.
+- **Yaw.** How far she has turned toward the mark, at most a quarter
+  turn. The turn follows the angle she was commanded, and it settles
+  in about 2400 milliseconds.
+- **Seat.** The layer origin, two integers, chosen from the heat grid.
+  The disc is 220 pixels on a side.
+
+What leaves the CPU is that pose already multiplied out. One hundred
+and eighty-one skin matrices, one 4×4 per joint, plus a morph weight.
+`avatar_expand.comp` rebuilds every Gaussian on its deformed triangle
+and stores a finished splat. The projection shader draws those splats.
+It already knew how to draw a finished cloud. An ordinary cloud is
+rigid, or bound into a palette of 64 bones. This skeleton has 181
+joints, and each sample belongs to a triangle of the MakeHuman proxy,
+so the expand is the step that meets the projector halfway.
+
+The hands on a tour are a different surface. Yellow is skip, green is
+accept, red is deny. Those clicks are physical input. The sockets are
+[`architecture.md`](architecture.md). The three starts are
+[`start_the_tour.md`](start_the_tour.md). The rest of this note is the
+byte layout of the pose, for someone reading the shader or the log.
 
 The numbers below are this export: 181 joints, 14,517 vertices, 26,756
 triangles, 50,000 samples.

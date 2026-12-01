@@ -2,16 +2,16 @@
 
 Both local and cloud agents may use this library to obtain a presence
 situated at the user interface. Each MCP client is given or may provide
-one avatar on the user's compositor, and is provided with a typed contract
+an avatar on the user's compositor, and is provided with a typed contract
 for reading & marking that screen, speaking through the avatar,
 walking the user through a tour of a provided knowledge base and observing
 the user's response.
 
 In this package is the MCP binding, the `presence` CLI, and a Linux x86_64
-daemon that owns Vulkan and Wayland (with ARM support in our near-term plans).
+daemon leveraging Vulkan and Wayland (with ARM support in our near-term plans).
 The account of what that daemon actually does is [`docs/situated-presence.md`](docs/situated-presence.md).
 The processes and the sockets are [`docs/architecture.md`](docs/architecture.md).
-How a person starts a tour is [`docs/start_the_tour.md`](docs/start_the_tour.md).
+How an agent, person or browser starts a kb tour is [`docs/start_the_tour.md`](docs/start_the_tour.md).
 The overarching vision is [`docs/vision.md`](docs/vision.md).
 The notes under `docs/plans/` are future and completed plans.
 
@@ -23,75 +23,85 @@ Each GPU actor posts a frame-coherent, immutable message on its own channel
 when its work finishes, replacing the previous one; readers--other
 channels or the renderer--take the latest complete message:
 
+The split is the G-buffer idea, applied to compute state. A G-buffer
+keeps albedo, normal, and depth for one frame. Here, a channel keeps the
+data columns of one pass, and the channels keep their own clocks: the words
+on the glass, the heat cells, the pose &c:
+
 | Channel                  | Typical Rate                                                      | Primary Producer                                                       | Primary Consumer(s)                                                                           | Coherence Unit                                           | 
 |--------------------------|-------------------------------------------------------------------|------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|----------------------------------------------------------|
 | OCR / Screen-Text        | ~2.5 s                                                            | Tesseract worker                                                       | Locate, tours                                                                                 | One full capture                                         |
-| UI Heatmap               | ~10 Hz                                                            | Capture + placement                                                    | Seat selection, Omniverse                                                                     | Heat grid + stamps                                       | 
-| Avatar Pose              | 30 Hz                                                             | Pose tick / control surface                                            | Expansion, ACE adapter                                                                        | Pose record                                              |
+| UI Heatmap               | ~10 Hz                                                            | Capture + placement                                                    | Seat selection. An Omniverse stage is planned                                                 | Heat grid + stamps                                       | 
+| Avatar Pose              | 30 Hz                                                             | Pose tick / control surface                                            | Expansion. An ACE adapter is planned                                                          | Pose record                                              |
 | Presence Expansion       | 30 Hz                                                             | avatar_expand.comp                                                     | Projection                                                                                    | Finished splat cloud                                     |
 | Gaussian Splatting       | Present rate                                                      | Projection + raster                                                    | Compositor / output                                                                           | Projected discs                                          |
 | Camera Ego Pose          | TBD (planned)                                                     | Tracking / webcam                                                      | Aim, 3D projection, stage                                                                     | Pose + intrinsics                                        |
 | **Supporting Channels**  |                                                                   |                                                                        |                                                                                               |                                                          |
-| Screen Capture / Ingress | ~10 Hz (or dma-buf rate; up to present rate when available)       | Compositor screencopy path (zwlr_screencopy + optional dma-buf import) | Heatmap, appearance sampling, OCR worker, future Jetson vision nodes, Omniverse stage texture | One full (or region) frame + timestamp                   |
+| Screen Capture / Ingress | ~10 Hz. A dma-buf stays on the GPU when the device can import one | Compositor screencopy (`zwlr_screencopy`, optional dma-buf import)     | Heatmap, appearance sampling, OCR worker. Jetson and an Omniverse texture are planned        | One full frame                                                                           |
 | Webcam Ingress           | Camera native rate (often 15–30 Hz)                               | V4L2 / dma-buf webcam path                                             | Face-region appearance, future ego-pose / attention, Jetson vision or face pipelines          | One camera frame + timestamp                             |
 | Voice / Speech Bundle    | Asynchronous (posts on completion; typically seconds)             | Piper + Rhubarb pipeline (out-of-process)                              | Pose tick (jaw / viseme), audio playback, future ACE Audio2Face                               | Complete utterance bundle (audio + cues + face track)    |
-| Mark / Highlight State   | Event-driven (on highlight / locate / tour commands) + fade timer | Highlight / locate / tour logic                                        | Heatmap (hot stamps), gesture aim, tint layer, Omniverse annotations                          | Set of active rectangles + remaining duration + aim flag |
+| Mark / Highlight State   | Event-driven (on highlight / locate / tour commands) + fade timer | Highlight / locate / tour logic                                        | Heatmap (hot stamps), gesture aim, tint layer. Omniverse annotations are planned              | Set of active rectangles + remaining duration + aim flag |
 
-The split is the G-buffer idea, applied to compute state. A G-buffer
-keeps albedo, normal, and depth for one frame. Here a channel keeps the
-columns of one pass, each with their own clocks: the words on the glass, the heat cells, or the
-pose.
+Writers do not wait on one another. Each one leaves a finished buffer,
+and the next reader takes the latest complete copy. For the body, that
+reader is the expand pass. One dispatch binds this tick's skin matrices
+and morph weights, with the mesh beside them, and writes one finished
+splat per sample. Locate reads the screen-text channel. Placement reads
+the heat, including the marks that channel has stamped hot. The voice
+posts when the line is ready, and the pose tick polls that message.
 
-The intersection between the low- and high-dimensional data is non-blocking:
-CPU processes write to a buffer the next reader samples. The avatar makes that
-read during the expand(pose?) pass: One dispatch binds the current tick's skin matrices
-and morph weights, with the mesh channels beside them, and writes one
-finished splat per sample. Locate reads the screen-text channel,
-which, among other inputs, informs the heatmap which Placement reads.
-The voice posts when the line is ready, and the tick polls that message.
+## Manifesting and marking
 
-## The contract
+### How the avatar is drawn
 
-- A layer-shell disc, 220 pixels on a side, idle and with a presence.
-  It takes no pointer input and reserves no layout space. A
-  heat field over the captured screen chooses where it will sit.
-- A MakeHuman proxy, 181 joints, about 50,000 Gaussians, skinned and
-  reconstructed on the GPU and checked against a CPU oracle at startup.
-  The rig is not cut down to the 64-bone palette used for ordinary
-  splat clouds.
-- Screen capture is `zwlr_screencopy`. The frame stays a dma-buf when
-  the device can import one, and falls back to a reused shared-memory
-  copy. The webcam is V4L2, YUYV, also imported as dma-bufs. Body
-  colour is sampled from those images. `PRESENCE_APPEARANCE_BAKE=1`
-  draws the joint palette instead, and is read only at process start.
-- The discs occlude one another. Depth is tested and written. The
-  fragment outputs a covered sample at full alpha.
-- Speech is Piper and Rhubarb, on this machine. The jaw follows the
-  audio. This export of the mesh has no `viseme_*` shape keys, and the
-  log says so. The jaw still moves.
-- While she is speaking, a visible mark selects a frame of the `Point`
-  clip by screen angle. Frames 1–180 are her left hand, which is the
-  hand for a mark on the viewer's right. Frame 270 is her right hand.
-  The camera is one half-turn about X, so the face comes forward and
-  left stays on the viewer's right. She yaws up to a quarter turn
-  toward the mark. With no mark, the arms go out to frame 20 and back,
-  and the body yaws about two degrees.
-  ![Presence Animation](docs/assets/tour-scroll.gif)
+The pose row of the blackboard is the control surface. It is the small
+record the daemon computes so the GPU can draw her. Every 33 ms, while
+she is on screen, that record holds five things:
 
-Shader history is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
-The reason the contract looks like this is [`docs/vision.md`](docs/vision.md).
-The pose the device wears is [`docs/control-surface.md`](docs/control-surface.md).
+- **Breath.** Where she is in the idle clip.
+- **Gesture.** Which frame of the `Point` clip her arms are on, taken
+  from the live highlight.
+- **Jaw.** How open the mouth is, taken from the speech cues.
+- **Yaw.** How far she has turned toward the mark.
+- **Seat.** Where the disc is sitting, chosen from the heat field.
 
-## The control surface
+`speak` and `highlight` are the commands a client sends. The daemon
+turns them into this record. The client does not send joints.
 
-The pose is one channel of that blackboard. It is the record: breath,
-gesture, jaw, yaw, and the seat. Each tick the CPU sends that pose as
-181 skin matrices and the morph weights. The device rebuilds the 50,000 samples on the deformed mesh
-and stores finished splats for the projection shader to draw. The
-buffers, the push constant, and the 96-byte record are in
-[`docs/control-surface.md`](docs/control-surface.md).
+The expand pass (`avatar_expand.comp`) reads the pose as 181 skin
+matrices, one 4×4 per joint of the MakeHuman proxy, and rebuilds about
+50,000 Gaussians on the posed mesh. Projection draws those Gaussians as
+discs. An ordinary splat cloud is rigid, or skinned through a palette of
+64 bones. This body has 181 joints, so the expand writes finished
+positions and the projector draws those. At startup the GPU result is
+checked against a CPU oracle on a breath, a side point, and an open jaw.
 
-## Speaking and marking
+The discs sit on a layer-shell surface, 220 pixels on a side, idle and
+with a presence. The surface reserves no space in the layout, and the
+pointer falls through the figure. Depth is tested, so the discs occlude
+one another. A heat field over the capture chooses the seat. A visible
+mark is stamped into that field as hot, so she settles somewhere other
+than the sentence she is indicating.
+
+Speech on this machine is Piper and Rhubarb. The jaw follows the audio.
+This export of the mesh has no `viseme_*` shape keys, and the log says
+so. The jaw still moves. While she is speaking, a visible mark selects a
+frame of `Point` by screen angle. Frames 1–180 are her left hand, which
+is the hand for a mark on the viewer's right. Frame 270 is her right
+hand. The camera is one half-turn about X, so the face comes forward and
+her left stays on the viewer's right. She yaws up to a quarter turn
+toward the mark. With no mark, the arms go out to frame 20 and back, and
+the body yaws about two degrees.
+
+![Presence Animation](docs/assets/tour-scroll.gif)
+
+The byte layout of that pose — the 181 matrices, the push constant, the
+96-byte splat — is [`docs/control-surface.md`](docs/control-surface.md).
+The corner rule and the camera are written out in
+[`docs/situated-presence.md`](docs/situated-presence.md). Shader history
+is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
+
+### Commands
 
 The daemon copies its environment once, at start. The shell that runs
 `presence daemon start` has to export `PRESENCE_PIPER_MODEL`,
@@ -207,6 +217,12 @@ The screen-text worker reads the whole output as a page
 (`tesseract --psm 3 tsv`). A tour keeps the words inside the latched
 viewer. `presence screen-text` prints the latest message.
 
+The MCP process applies a policy gate before the socket: 1.5 seconds
+between calls to the same tool, at most three presences, at most twenty
+artifacts. Retire is not rate-limited. A presence started from the CLI
+does not pass through that gate. The CLI and the MCP server write the
+same socket.
+
 ## A research tour
 
 The walk is the same once the loci are stored. Three doors get there.
@@ -233,11 +249,71 @@ for `confirmProject` on `command.sock` before its pages are fetched.
 The CLI does not wrap that confirm. The walk that opens the window is
 `show-citations`, then `tour-start`, then `tour-drive`.
 
-The MCP process applies a policy gate before the socket: 1.5 seconds
-between calls to the same tool, at most three presences, at most twenty
-artifacts. Retire is not rate-limited. A presence started from the CLI
-does not pass through that gate. The CLI and the MCP server write the
-same socket.
+## Ingress
+
+The supporting rows of the blackboard are how a frame gets in. The
+running path is this desktop. The other candidates post onto the same
+channels when they land. They are not in the binary.
+
+### This desktop
+
+Screen capture is `zwlr_screencopy_manager_v1` on the Wayland session
+this daemon was built against, which is Hyprland. About ten times a
+second the compositor names a frame. When the GPU can import a dma-buf,
+that frame stays on the device. Otherwise the same screencopy lands in
+one reused shared-memory buffer. The startup log names the GPU, says
+whether dma-buf import is available, and then says whether the capture
+thread is on the dma-buf path or the shared-memory path.
+
+The webcam is V4L2, YUYV, three buffers exported as dma-bufs. The steady
+path does not map those buffers for a CPU read. A full mailbox hands
+the buffer back to the camera. The present thread retires a buffer
+after the frame that used it.
+
+Body colour is sampled from the screen capture and, for the face, from
+the webcam. `PRESENCE_APPEARANCE_BAKE=1`, `true`, or `yes` draws the
+joint palette instead. The variable is read once, when the process
+starts.
+
+The screen-text worker takes its own shared-memory copy of the whole
+output and runs Tesseract in page mode (`--psm 3`). A crop of a box
+stays on block mode. The disc is painted flat grey in that copy, so the
+body is not indexed. The message is the OCR row: columns `text`, `x`,
+`y`, `w`, `h`, `conf`, offered for about eight seconds.
+
+### NVIDIA, and the boards that share a GPU
+
+The Jetson notes treat the same channels as the place a JetPack peer
+would write. An Argus peer would fill the webcam slot the V4L2 camera
+uses now. A small TensorRT library would post the same screen-text
+columns. A VPI rescale would prepare a frame for that reader. The
+published package is still Linux x86_64. An arm64 daemon staged beside
+it is the packaging step, and it waits on a board. The concept is
+[`docs/plans/meet_the_jetsons.md`](docs/plans/meet_the_jetsons.md). The
+tickets are [`docs/plans/greet_the_jetsons.md`](docs/plans/greet_the_jetsons.md).
+
+Omniverse is a reader, not a second capture. A stage socket would
+publish the heat grid, the aim marks, and the mouth track, and a Kit
+script would draw them. The Gaussian on the layer shell stays the
+desktop body. Audio2Face, and an ACE skeleton, wait beyond that. The
+concept is [`docs/plans/ace_omni.md`](docs/plans/ace_omni.md). The
+tickets are [`docs/plans/stage_for_ace.md`](docs/plans/stage_for_ace.md).
+
+### Other seats
+
+GNOME and KDE speak different capture and overlay protocols. A portal
+capture and another overlay would be a new ticket. Nothing in the tree
+binds them.
+
+A phone does not grow this daemon. The desktop bridge is native
+messaging between a browser extension and a host on this machine. That
+channel is not the one a phone has. A later one-way hand-off into a
+mobile viewer is sketched in
+[`docs/plans/browser_plugin_bridge.md`](docs/plans/browser_plugin_bridge.md)
+and is not built.
+
+Camera ego pose, named in the blackboard, is the channel those camera
+paths could feed. No tracker writes it yet.
 
 ## Install — Linux x86_64
 

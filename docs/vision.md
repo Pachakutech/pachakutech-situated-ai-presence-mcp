@@ -37,8 +37,9 @@ through a policy/command layer and queryable memories/geometries.
 This is a useful intermediate step we have arrived at--allowing for offline operation and
 indirect but audited communication between models--but the truly exciting progress is in
 the inclusion of greater intelligence within the daemon itself: Our OCR, avatar posing, presence expansion,
-gaussian splatting, UI heatmap and camera ego pose estimation operate as an asynchronous "blackboard"
-of event-synchronized multi-rate GPU channels backed by a thin control contract
+gaussian splatting and the UI heatmap operate as an asynchronous "blackboard"
+of event-synchronized multi-rate GPU channels backed by a thin control contract.
+Camera ego pose is the next of those channels. It is not open yet.
 
 ## The longer arc: semantic interfaces are a bridge, not the destination
 
@@ -68,7 +69,7 @@ Manifestations, in that world, are less like an API and more like the
 interface between a mind and a body. That's the long-term shape this is
 built toward. The near-term shape — the one we are shipping now — is simpler
 and doesn't require believing any of that to be useful: we are giving local
-and cloud models a multimodel presence at the user interface today!.
+and cloud models a multimodal presence at the user interface today.
 
 ## No Mind: there is no agent in the middle
 
