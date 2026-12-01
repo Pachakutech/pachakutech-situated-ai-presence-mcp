@@ -50,57 +50,6 @@ splat per sample. Locate reads the screen-text channel. Placement reads
 the heat, including the marks that channel has stamped hot. The voice
 posts when the line is ready, and the pose tick polls that message.
 
-## Manifesting and marking
-
-### How the avatar is drawn
-
-The pose row of the blackboard is the control surface. It is the small
-record the daemon computes so the GPU can draw her. Every 33 ms, while
-she is on screen, that record holds five things:
-
-- **Breath.** Where she is in the idle clip.
-- **Gesture.** Which frame of the `Point` clip her arms are on, taken
-  from the live highlight.
-- **Jaw.** How open the mouth is, taken from the speech cues.
-- **Yaw.** How far she has turned toward the mark.
-- **Seat.** Where the disc is sitting, chosen from the heat field.
-
-`speak` and `highlight` are the commands a client sends. The daemon
-turns them into this record. The client does not send joints.
-
-The expand pass (`avatar_expand.comp`) reads the pose as 181 skin
-matrices, one 4×4 per joint of the MakeHuman proxy, and rebuilds about
-50,000 Gaussians on the posed mesh. Projection draws those Gaussians as
-discs. An ordinary splat cloud is rigid, or skinned through a palette of
-64 bones. This body has 181 joints, so the expand writes finished
-positions and the projector draws those. At startup the GPU result is
-checked against a CPU oracle on a breath, a side point, and an open jaw.
-
-The discs sit on a layer-shell surface, 220 pixels on a side, idle and
-with a presence. The surface reserves no space in the layout, and the
-pointer falls through the figure. Depth is tested, so the discs occlude
-one another. A heat field over the capture chooses the seat. A visible
-mark is stamped into that field as hot, so she settles somewhere other
-than the sentence she is indicating.
-
-Speech on this machine is Piper and Rhubarb. The jaw follows the audio.
-This export of the mesh has no `viseme_*` shape keys, and the log says
-so. The jaw still moves. While she is speaking, a visible mark selects a
-frame of `Point` by screen angle. Frames 1–180 are her left hand, which
-is the hand for a mark on the viewer's right. Frame 270 is her right
-hand. The camera is one half-turn about X, so the face comes forward and
-her left stays on the viewer's right. She yaws up to a quarter turn
-toward the mark. With no mark, the arms go out to frame 20 and back, and
-the body yaws about two degrees.
-
-![Presence Animation](docs/assets/tour-scroll.gif)
-
-The byte layout of that pose — the 181 matrices, the push constant, the
-96-byte splat — is [`docs/control-surface.md`](docs/control-surface.md).
-The corner rule and the camera are written out in
-[`docs/situated-presence.md`](docs/situated-presence.md). Shader history
-is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
-
 ### Commands
 
 The daemon copies its environment once, at start. The shell that runs
@@ -225,7 +174,9 @@ same socket.
 
 ## A research tour
 
-The walk is the same once the loci are stored. Three doors get there.
+![Tour Animation](docs/assets/tour-scroll.gif)
+
+The walk is deterministic once the loci are stored. Three doors get there.
 [`docs/start_the_tour.md`](docs/start_the_tour.md) is the procedure.
 
 - **A frontier model** in the conversation calls `showCitations`. You
@@ -248,6 +199,57 @@ formed onto `sidecar.sock`. It does not call the completion server. A
 for `confirmProject` on `command.sock` before its pages are fetched.
 The CLI does not wrap that confirm. The walk that opens the window is
 `show-citations`, then `tour-start`, then `tour-drive`.
+
+## Manifesting and marking
+
+### How the avatar is drawn
+
+The pose row of the blackboard is the control surface. It is the small
+record the daemon computes so the GPU can draw her. Every 33 ms, while
+she is on screen, that record holds five things:
+
+- **Breath.** Where she is in the idle clip.
+- **Gesture.** Which frame of the `Point` clip her arms are on, taken
+  from the live highlight.
+- **Jaw.** How open the mouth is, taken from the speech cues.
+- **Yaw.** How far she has turned toward the mark.
+- **Seat.** Where the disc is sitting, chosen from the heat field.
+
+`speak` and `highlight` are the commands a client sends. The daemon
+turns them into this record. The client does not send joints.
+
+The expand pass (`avatar_expand.comp`) reads the pose as 181 skin
+matrices, one 4×4 per joint of the MakeHuman proxy, and rebuilds about
+50,000 Gaussians on the posed mesh. Projection draws those Gaussians as
+discs. An ordinary splat cloud is rigid, or skinned through a palette of
+64 bones. This body has 181 joints, so the expand writes finished
+positions and the projector draws those. At startup the GPU result is
+checked against a CPU oracle on a breath, a side point, and an open jaw.
+
+The discs sit on a layer-shell surface, 220 pixels on a side, idle and
+with a presence. The surface reserves no space in the layout, and the
+pointer falls through the figure. Depth is tested, so the discs occlude
+one another. A heat field over the capture chooses the seat. A visible
+mark is stamped into that field as hot, so she settles somewhere other
+than the sentence she is indicating.
+
+Speech on this machine is Piper and Rhubarb. The jaw follows the audio.
+This export of the mesh has no `viseme_*` shape keys, and the log says
+so. The jaw still moves. While she is speaking, a visible mark selects a
+frame of `Point` by screen angle. Frames 1–180 are her left hand, which
+is the hand for a mark on the viewer's right. Frame 270 is her right
+hand. The camera is one half-turn about X, so the face comes forward and
+her left stays on the viewer's right. She yaws up to a quarter turn
+toward the mark. With no mark, the arms go out to frame 20 and back, and
+the body yaws about two degrees.
+
+![Presence Animation](docs/assets/tour-scroll.gif)
+
+The byte layout of that pose — the 181 matrices, the push constant, the
+96-byte splat — is [`docs/control-surface.md`](docs/control-surface.md).
+The corner rule and the camera are written out in
+[`docs/situated-presence.md`](docs/situated-presence.md). Shader history
+is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
 
 ## Ingress
 
