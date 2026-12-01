@@ -17,7 +17,25 @@ The notes under `docs/plans/` are just that: plans.
 
 ![Situated presence](docs/assets/nomind.jpg)
 
-## What you get by default
+## What's in the box:
+
+- An asynchronous "blackboard" of event-synchronized multi-rate GPU channels backed by thin messages:
+  - fullscreen OCR
+  - UI heatmap
+  - avatar pose
+  - presence expansion
+  - gaussian splatting
+  - camera ego pose (planned)
+  - oTreat them as named blackboard channels with explicit rates:
+
+| Channel            | Typical Rate  | Primary Producer            | Primary Consumer(s)             | Coherence Unit     | 
+|--------------------|---------------|-----------------------------|---------------------------------|--------------------|
+| OCR / Screen-Text  | ~2.5 s        | Tesseract worker            | Locate, tours                   | One full capture   |
+| UI Heatmap         | ~10 Hz        | Capture + placement         | Seat selection, Omniverse       | Heat grid + stamps | 
+| Avatar Pose        | 30 Hz         | Pose tick / control surface | Expansion, ACE adapter          | Pose record        |
+| Presence Expansion | 30 Hz         | avatar_expand.comp          | Projection	Finished splat cloud |
+| Gaussian Splatting | Present rate  | Projection + raster         | Compositor / output             | Projected discs    |
+| Camera Ego Pose    | TBD (planned) | Tracking / webcam           | Aim, 3D projection, stage       | Pose + intrinsics  |
 
 - A layer-shell disc, 220 pixels on a side, idle and with a presence.
   It takes no pointer input and reserves no layout space. A

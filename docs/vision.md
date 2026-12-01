@@ -36,7 +36,7 @@ it interacts with the high-dimensional flow in the same manner as the cloud-base
 through a policy/command layer and queryable memories/geometries.
 This is a useful intermediate step we have arrived at--allowing for offline operation and
 indirect but audited communication between models--but the truly exciting progress is in
-the inclusion of greater intelligence within the daemon itself: Our OCR, avatar expansion,
+the inclusion of greater intelligence within the daemon itself: Our OCR, avatar posing, presence expansion,
 gaussian splatting, UI heatmap and camera ego pose estimation operate as an asynchronous "blackboard"
 of event-synchronized multi-rate GPU channels backed by a thin control contract
 
