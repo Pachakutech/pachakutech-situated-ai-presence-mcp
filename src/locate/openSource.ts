@@ -186,3 +186,33 @@ export async function launchListed(
   await Promise.resolve(openPdf(spec.path, deps));
   return "spawned";
 }
+
+export type ShownSpec = { kind: "web"; url: string } | { kind: "pdf"; path: string };
+
+/** The address already in the viewer. A web URL matches a web URL, and a path matches a path. */
+export function sameShowing(shown: ShownSpec | null, next: ShownSpec): boolean {
+  if (!shown || shown.kind !== next.kind) return false;
+  if (shown.kind === "web") return next.kind === "web" && shown.url === next.url;
+  return next.kind === "pdf" && shown.path === next.path;
+}
+
+export type ShowLatch = {
+  address: string | null;
+  shown: ShownSpec | null;
+};
+
+/**
+ * The page already showing stays, and nothing is navigated.
+ * A different address clears the latch, then `open` runs. `open` is the launch.
+ */
+export async function launchShowing(
+  latch: ShowLatch,
+  next: ShownSpec,
+  open: (spec: ShownSpec) => Promise<"reused" | "spawned">,
+): Promise<"reused" | "spawned"> {
+  if (sameShowing(latch.shown, next)) return "reused";
+  latch.address = null;
+  const opened = await open(next);
+  latch.shown = next;
+  return opened;
+}

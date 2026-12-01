@@ -13,6 +13,7 @@ import {
   openWeb,
   publishLocatePort,
   resolveLocatePort,
+  sameShowing,
   webArgs,
 } from "../src/locate/openSource.ts";
 
@@ -155,6 +156,19 @@ test("publishLocatePort writes the constant beside the profile", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("sameShowing is the address and the kind", () => {
+  const url = "https://allpoetry.com/The-Hollow-Men";
+  const path = "/tmp/papers/paper.pdf";
+  assert.equal(sameShowing({ kind: "web", url }, { kind: "web", url }), true);
+  assert.equal(sameShowing({ kind: "web", url: path }, { kind: "pdf", path }), false);
+  assert.equal(sameShowing({ kind: "web", url }, { kind: "web", url: `${url}/` }), false);
+  assert.equal(sameShowing({ kind: "web", url }, { kind: "web", url: `${url}#song` }), false);
+  assert.equal(sameShowing({ kind: "pdf", path }, { kind: "pdf", path }), true);
+  assert.equal(sameShowing({ kind: "pdf", path }, { kind: "pdf", path: "/tmp/papers/other.pdf" }), false);
+  assert.equal(sameShowing(null, { kind: "web", url }), false);
+  assert.equal(sameShowing(null, { kind: "pdf", path }), false);
 });
 
 test("the find reads the port copy and falls back to the listening constant", () => {

@@ -2,13 +2,13 @@
 // Ending the tour takes the bars down. The window stays up.
 
 import { DaemonClient } from "../daemonClient.js";
-import { launchListed, locatePortOpen, navigateLocate, spawnListed } from "./openSource.js";
+import { launchListed, launchShowing, locatePortOpen, navigateLocate, spawnListed, type ShownSpec } from "./openSource.js";
 import { followScroll, glassMarks, keepHeld, linesFromColumns, lociFromProject, onPage, type GlassLocus, type HandName, type OpenPage, type SourcedLocus, type Uv } from "./glass.js";
 import { noteOwnedScroll, releaseScroll as clearScrollHold, scrollDrifted } from "./scrollHold.js";
 import { listHyprClients, outputSize, readActiveWorkspace, readPageGeneration, readPdfPageCount, readScrollMetrics, readScrollTop, readViewerPage } from "./run.js";
 import { runTour, type GlassHit, type TourItem, type TourView } from "./tour.js";
 import { driveUntilStop, type DriveIo, type OpenRequest } from "./driveTour.js";
-import { columnsInsideViewer, frameAfterSettle, glassPhraseBox, settleLine, settleRule, uvPixels, viewerGlass, type GlassFrame, type ViewerGlass } from "./core.js";
+import { columnsInsideViewer, documentRows, frameAfterSettle, glassPhraseBox, settleLine, settleRule, uvPixels, viewerGlass, type DocumentSource, type GlassFrame, type ViewerGlass } from "./core.js";
 import { latchedWindowClosed, viewerStillMapped, type ViewerKind } from "./viewer.js";
 
 function asTourView(detail: Record<string, unknown>, taskId: string): TourView {
@@ -73,6 +73,10 @@ function liveIo(client: DaemonClient, presenceId: string | undefined, stopping: 
   let projectIdHeld: string | null = null;
   let openSourceId: string | null = null;
   let projectLoci: SourcedLocus[] = [];
+  /** The first page of the last walk. Null when that reply had no source list. */
+  let projectSources: DocumentSource[] | null = null;
+  /** The address last opened. `reference` is the request queryProject just wrote. */
+  let showing: ShownSpec | null = null;
   const pdfPages = new Map<string, number>();
 
   async function paint(phraseId: string, box: Uv, description: string, aim = false): Promise<void> {
@@ -112,6 +116,23 @@ function liveIo(client: DaemonClient, presenceId: string | undefined, stopping: 
     return lociFromProject(detail);
   }
 
+  /** `project.sources` on this page. Absent when the reply has loci and no source list. */
+  function sourcesOn(detail: Record<string, unknown>): DocumentSource[] | null {
+    const project = detail.project;
+    if (!project || typeof project !== "object") return null;
+    const sources = (project as { sources?: unknown }).sources;
+    if (!Array.isArray(sources)) return null;
+    const rows: DocumentSource[] = [];
+    for (const row of sources) {
+      if (!row || typeof row !== "object") continue;
+      const fields = row as { sourceId?: unknown; reference?: unknown };
+      if (typeof fields.sourceId !== "string" || !fields.sourceId) continue;
+      if (typeof fields.reference !== "string") continue;
+      rows.push({ sourceId: fields.sourceId, reference: fields.reference });
+    }
+    return rows;
+  }
+
   /** One queryProject page. The wire caps a page here. */
   const PROJECT_PAGE = 500;
   /** The store holds at most 5000 loci. Ten pages cover that. */
@@ -142,6 +163,8 @@ function liveIo(client: DaemonClient, presenceId: string | undefined, stopping: 
       if (listed.length < PROJECT_PAGE) break;
       since += listed.length;
     }
+    // Later pages add loci. The source list stays the one from the first page.
+    if (first) projectSources = sourcesOn(first);
     if (merged.length) projectLoci = merged;
     return first ?? {};
   }
@@ -154,7 +177,7 @@ function liveIo(client: DaemonClient, presenceId: string | undefined, stopping: 
     return openSourceId;
   }
 
-  /** The open source. A failed read keeps the last list. An empty project falls back to the task. */
+  /** The open document. A failed read keeps the last list. No source list keeps the open row. An empty list falls back to the task. */
   async function sourced(task: TourView): Promise<SourcedLocus[]> {
     if (projectIdHeld) {
       try {
@@ -164,7 +187,7 @@ function liveIo(client: DaemonClient, presenceId: string | undefined, stopping: 
       }
     }
     const source = sourceOf(task);
-    const rows = source ? projectLoci.filter((locus) => locus.sourceId === source) : projectLoci;
+    const rows = documentRows(projectLoci, projectSources, source);
     if (rows.length) return rows;
     return task.items.map((item) => ({
       phraseId: item.phraseId,
@@ -590,14 +613,18 @@ function liveIo(client: DaemonClient, presenceId: string | undefined, stopping: 
       return { taskId: typeof detail.taskId === "string" ? detail.taskId : undefined };
     },
     async launch(spec) {
-      // The next source gets a new latch. The window this one replaces is not the person's close.
-      viewerKind = spec.kind;
-      viewerAddress = null;
-      const opened = await launchListed(spec, {
-        portOpen: () => locatePortOpen(),
-        spawn: (bin, args) => spawnListed(bin, args),
-        navigate: (url) => navigateLocate(url),
+      const latch = { address: viewerAddress, shown: showing };
+      const opened = await launchShowing(latch, spec, (next) => {
+        // The next source gets a new latch. The window this one replaces is not the person's close.
+        viewerKind = next.kind;
+        viewerAddress = null;
+        return launchListed(next, {
+          portOpen: () => locatePortOpen(),
+          spawn: (bin, args) => spawnListed(bin, args),
+          navigate: (url) => navigateLocate(url),
+        });
       });
+      showing = latch.shown;
       await rememberViewer();
       return opened;
     },

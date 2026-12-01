@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  documentRows,
   followScroll,
   glassDeclareLine,
   glassMarks,
   lociFromProject,
+  lociOnDocument,
   onPage,
   keepHeld,
   linesFromColumns,
@@ -312,4 +314,181 @@ test("the next document's offset is not the page that was left", () => {
   assert.equal(scrollDrifted(14), false);
   assert.equal(scrollDrifted(40), true);
   resetScrollHold();
+});
+
+const HOLLOW = "https://allpoetry.com/The-Hollow-Men";
+const WASTE = "https://allpoetry.com/The-Waste-Land";
+
+function hollowBook(register?: { accept?: { phraseId: string }[] }) {
+  const sources = [
+    { sourceId: "sr-1", reference: HOLLOW },
+    { sourceId: "sr-2", reference: HOLLOW },
+    { sourceId: "sr-3", reference: HOLLOW },
+    { sourceId: "sr-5", reference: WASTE },
+  ];
+  const loci = lociFromProject({
+    loci: [
+      { locusId: "lc-hollow", sourceId: "sr-1", words: "We are the hollow men" },
+      { locusId: "lc-eyes", sourceId: "sr-2", words: "With direct eyes, to death's other Kingdom" },
+      { locusId: "lc-dead", sourceId: "sr-3", words: "This is the dead land" },
+      { locusId: "lc-waste", sourceId: "sr-5", words: "April is the cruellest month" },
+    ],
+    register,
+  });
+  return { sources, loci };
+}
+
+test("lociOnDocument keeps every row of the open address", () => {
+  const sources = [
+    { sourceId: "sr-1", reference: HOLLOW, kind: "web" },
+    { sourceId: "sr-2", reference: HOLLOW, kind: "file" },
+    { sourceId: "sr-3", reference: HOLLOW },
+    { sourceId: "sr-5", reference: WASTE },
+  ];
+  const loci = [
+    { phraseId: "lc-hollow", sourceId: "sr-1" },
+    { phraseId: "lc-eyes", sourceId: "sr-2" },
+    { phraseId: "lc-dead", sourceId: "sr-3" },
+    { phraseId: "lc-waste", sourceId: "sr-5" },
+  ];
+  const opened = lociOnDocument(loci, sources, "sr-1");
+  assert.deepEqual(
+    opened.map((locus) => locus.phraseId),
+    ["lc-hollow", "lc-eyes", "lc-dead"],
+  );
+  assert.equal(opened.some((locus) => locus.sourceId !== "sr-1"), true);
+  assert.deepEqual(
+    lociOnDocument(loci, sources, "sr-5").map((locus) => locus.phraseId),
+    ["lc-waste"],
+  );
+  const slashed = [
+    ...loci,
+    { phraseId: "lc-slash", sourceId: "sr-9" },
+    { phraseId: "lc-hash", sourceId: "sr-8" },
+  ];
+  const addresses = [
+    ...sources,
+    { sourceId: "sr-9", reference: `${HOLLOW}/` },
+    { sourceId: "sr-8", reference: `${HOLLOW}#song` },
+  ];
+  assert.deepEqual(
+    lociOnDocument(slashed, addresses, "sr-1").map((locus) => locus.phraseId),
+    ["lc-hollow", "lc-eyes", "lc-dead"],
+  );
+});
+
+test("a missing source list keeps the open row", () => {
+  const loci = [
+    { phraseId: "lc-hollow", sourceId: "sr-1" },
+    { phraseId: "lc-eyes", sourceId: "sr-2" },
+  ];
+  assert.deepEqual(
+    documentRows(loci, null, "sr-1").map((locus) => locus.phraseId),
+    ["lc-hollow"],
+  );
+  assert.deepEqual(documentRows(loci, [], "sr-1"), []);
+  assert.deepEqual(
+    documentRows(loci, null, null).map((locus) => locus.phraseId),
+    ["lc-hollow", "lc-eyes"],
+  );
+});
+
+test("onPage still cuts a PDF after the document join", () => {
+  const file = "/tmp/papers/hollow.pdf";
+  const other = "/tmp/papers/waste.pdf";
+  const sources = [
+    { sourceId: "sr-1", reference: file },
+    { sourceId: "sr-2", reference: file },
+    { sourceId: "sr-3", reference: other },
+  ];
+  const loci = [
+    { phraseId: "page-1", sourceId: "sr-1", page: 1 as number | null },
+    { phraseId: "page-2", sourceId: "sr-2", page: 2 },
+    { phraseId: "other", sourceId: "sr-3", page: 1 },
+    { phraseId: "unpaged", sourceId: "sr-1", page: null },
+  ];
+  const joined = lociOnDocument(loci, sources, "sr-1");
+  assert.deepEqual(
+    onPage(joined, { kind: "pdf", page: 1 }).map((locus) => locus.phraseId),
+    ["page-1"],
+  );
+  assert.deepEqual(
+    onPage(loci, { kind: "web" }).map((locus) => locus.phraseId),
+    ["page-1", "page-2", "other", "unpaged"],
+  );
+});
+
+test("a one-row document still paints every found locus", () => {
+  const reference = "https://example.com/one";
+  const sources = [{ sourceId: "sr-1", reference }];
+  const loci = ["alpha one", "beta two", "gamma three", "delta four", "not on the glass"].map((opening, index) => ({
+    phraseId: `lc-${index}`,
+    sourceId: "sr-1",
+    opening,
+  }));
+  const onDoc = lociOnDocument(loci, sources, "sr-1");
+  assert.equal(onDoc.length, 5);
+  const lines = [line(200, "alpha one stays"), line(400, "beta two stays"), line(600, "gamma three stays"), line(800, "delta four stays")];
+  const marks = glassMarks(
+    onDoc.map((locus, index) => ({
+      phraseId: locus.phraseId,
+      opening: locus.opening,
+      hand: "skip" as const,
+      current: index === 0,
+    })),
+    lines,
+    screen,
+  );
+  assert.deepEqual(
+    marks.map((mark) => mark.phraseId),
+    ["lc-0", "lc-1", "lc-2", "lc-3"],
+  );
+});
+
+function hollowLines(): Line[] {
+  return [line(220, "We are the hollow men"), line(420, "With direct eyes, to death's other Kingdom")];
+}
+
+function glassOf(register?: { accept?: { phraseId: string }[] }): GlassLocus[] {
+  const { sources, loci } = hollowBook(register);
+  return lociOnDocument(loci, sources, "sr-1").map((locus) => ({
+    phraseId: locus.phraseId,
+    opening: locus.opening,
+    hand: locus.hand,
+    current: locus.phraseId === "lc-hollow",
+  }));
+}
+
+test("the Hollow Men opening paints the lines the reading contains", () => {
+  const glass = glassOf();
+  assert.deepEqual(
+    glass.filter((locus) => locus.current).map((locus) => locus.phraseId),
+    ["lc-hollow"],
+  );
+  const marks = glassMarks(glass, hollowLines(), screen);
+  assert.deepEqual(
+    marks.map((mark) => [mark.phraseId, mark.color]),
+    [
+      ["lc-hollow", "yellow"],
+      ["lc-eyes", "yellow"],
+    ],
+  );
+  assert.equal(marks.some((mark) => mark.phraseId === "lc-dead"), false);
+});
+
+test("a stored hand on another row keeps its color", () => {
+  const glass = glassOf({ accept: [{ phraseId: "lc-eyes" }] });
+  assert.deepEqual(
+    glass.filter((locus) => locus.current).map((locus) => locus.phraseId),
+    ["lc-hollow"],
+  );
+  assert.equal(glass.find((locus) => locus.phraseId === "lc-eyes")?.hand, "accept");
+  const marks = glassMarks(glass, hollowLines(), screen);
+  assert.deepEqual(
+    marks.map((mark) => [mark.phraseId, mark.color]),
+    [
+      ["lc-hollow", "yellow"],
+      ["lc-eyes", "green"],
+    ],
+  );
 });

@@ -112,7 +112,7 @@ A reply of `{ projectId, pending }` with no `state` means the map budget ended f
 
 ## What comes back on the glass
 
-A quoted citation is one source and one locus. The glass paints the loci of the source that is open, so the page shows the quote the tour is on. The back arrow and the forward arrow step one source, which is the next quote. The first source has no back arrow. The last source has no forward arrow. The arrows follow the ends of the scroll.
+The glass paints every locus of the document in the viewer that the reading finds. A document is the address of the open row. A quoted citation is still stored as one row and one locus, and several rows may name one address. The back arrow and the forward arrow step one source, which is the next quote. The first source has no back arrow. The last source has no forward arrow. The arrows follow the ends of the scroll.
 
 Sending the quotes is the frontier citation walk. Leaving `quote` and `claim` off is a different walk: up to five passages per source that share a word with the ask. On a page that also carries commentary, the commentary outranks a short verse. With quotes in hand, send the quotes.
 

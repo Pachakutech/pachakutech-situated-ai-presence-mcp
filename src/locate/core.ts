@@ -736,6 +736,41 @@ export function onPage<T extends { page: number | null }>(loci: readonly T[], op
   return loci.filter((locus) => locus.page === open.page);
 }
 
+/** One row of the project. The address is the stored reference, compared as that string. */
+export type DocumentSource = { sourceId: string; reference: string };
+
+/**
+ * Every locus whose row names the open row's address.
+ * Kind is not part of the match. A trailing slash, a scheme, and a fragment stay in the string.
+ */
+export function lociOnDocument<T extends { sourceId: string }>(
+  loci: readonly T[],
+  sources: readonly DocumentSource[],
+  openSourceId: string,
+): T[] {
+  const open = sources.find((source) => source.sourceId === openSourceId);
+  if (!open) return [];
+  const same = new Set<string>();
+  for (const source of sources) {
+    if (source.reference === open.reference) same.add(source.sourceId);
+  }
+  return loci.filter((locus) => same.has(locus.sourceId));
+}
+
+/**
+ * The list the painter searches. A missing source list keeps the open row.
+ * A source list, including an empty one, is the document. No open row keeps every locus.
+ */
+export function documentRows<T extends { sourceId: string }>(
+  loci: readonly T[],
+  sources: readonly DocumentSource[] | null,
+  openSourceId: string | null,
+): T[] {
+  if (sources && openSourceId) return lociOnDocument(loci, sources, openSourceId);
+  if (!openSourceId) return loci.slice();
+  return loci.filter((locus) => locus.sourceId === openSourceId);
+}
+
 export type SourcedLocus = {
   phraseId: string;
   sourceId: string;

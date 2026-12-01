@@ -13,7 +13,7 @@ import {
   type DriveIo,
   type OpenRequest,
 } from "../src/locate/driveTour.ts";
-import { launchListed, type OpenDeps } from "../src/locate/openSource.ts";
+import { launchListed, launchShowing, type OpenDeps } from "../src/locate/openSource.ts";
 import type { TourDeps, TourView } from "../src/locate/tour.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -583,6 +583,112 @@ test("the driver does not start a project or read a user profile", async () => {
     }
   }
   assert.equal(await tourDriveCommand([]), 1);
+});
+
+test("a second open of the same URL does not navigate", async () => {
+  const noted: string[] = [];
+  const shown = { kind: "web" as const, url: "https://example.com/a" };
+  const latch = { address: "0xviewer", shown };
+  const opened = await launchShowing(latch, shown, (spec) =>
+    launchListed(spec, {
+      async portOpen() {
+        noted.push("port");
+        return true;
+      },
+      spawn() {
+        noted.push("spawn");
+      },
+      async navigate() {
+        noted.push("nav");
+      },
+      publishPort() {
+        noted.push("port");
+      },
+    }),
+  );
+  assert.equal(opened, "reused");
+  assert.deepEqual(noted, []);
+  assert.equal(latch.address, "0xviewer");
+  assert.equal(latch.shown, shown);
+});
+
+test("a same-address step still runs the new task and keeps the latch", async () => {
+  const hollow = "https://allpoetry.com/The-Hollow-Men";
+  const waste = "https://allpoetry.com/The-Waste-Land";
+  const latch = { address: "0xviewer", shown: { kind: "web" as const, url: hollow } };
+  const opened: string[] = [];
+  let ran = "";
+  const step = await driveOnce(
+    "pj-1",
+    harness({
+      async queryProject() {
+        return { openRequest: { sourceId: "sr-2", kind: "web", reference: hollow } };
+      },
+      async launch(spec) {
+        const result = await launchShowing(latch, spec, async (next) => {
+          opened.push(next.kind === "web" ? next.url : next.path);
+          return "spawned";
+        });
+        assert.equal(result, "reused");
+        return result;
+      },
+      async reportSourceOpen(body) {
+        assert.equal(body.ok, true);
+        assert.equal(body.sourceId, "sr-2");
+        return { taskId: "tk-2" };
+      },
+      async runTour(taskId) {
+        ran = taskId;
+      },
+    }),
+  );
+  assert.deepEqual(step, { kind: "toured", taskId: "tk-2" });
+  assert.equal(ran, "tk-2");
+  assert.equal(latch.address, "0xviewer");
+  assert.deepEqual(opened, []);
+
+  const moved = { address: "0xviewer", shown: { kind: "web" as const, url: hollow } };
+  const listed: string[] = [];
+  const again = await driveOnce(
+    "pj-1",
+    harness({
+      async queryProject() {
+        return { openRequest: { sourceId: "sr-5", kind: "web", reference: waste } };
+      },
+      async launch(spec) {
+        return launchShowing(moved, spec, async (next) => {
+          listed.push(next.kind === "web" ? next.url : next.path);
+          return launchListed(next, {
+            async portOpen() {
+              return true;
+            },
+            spawn() {},
+            async navigate() {},
+            publishPort() {},
+          });
+        });
+      },
+      async reportSourceOpen() {
+        return { taskId: "tk-5" };
+      },
+    }),
+  );
+  assert.equal(again.taskId, "tk-5");
+  assert.equal(moved.address, null);
+  assert.deepEqual(listed, [waste]);
+  assert.deepEqual(moved.shown, { kind: "web", url: waste });
+});
+
+test("the live launch skips a same address before it clears the latch", () => {
+  const live = readFileSync(join(root, "src/locate/driveTourLive.ts"), "utf8");
+  const launch = live.slice(live.indexOf("async launch(spec)"), live.indexOf("async queryTask"));
+  assert.ok(launch.indexOf("launchShowing") < launch.indexOf("viewerAddress = null"));
+  assert.ok(launch.indexOf("viewerAddress = null") < launch.indexOf("launchListed"));
+  assert.ok(launch.indexOf("launchListed") < launch.indexOf("rememberViewer"));
+  const sourced = live.slice(live.indexOf("async function sourced"), live.indexOf("function glassLoci"));
+  assert.equal(sourced.includes("documentRows"), true);
+  const read = live.slice(live.indexOf("async function readProject"), live.indexOf("function sourceOf"));
+  assert.ok(read.indexOf("projectSources = sourcesOn(first)") > read.indexOf("since += listed.length"));
 });
 
 test("the driver reports the scroll ends and does not draw the arrows", () => {
