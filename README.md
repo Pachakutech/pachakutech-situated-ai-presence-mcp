@@ -13,20 +13,13 @@ The account of what that daemon actually does is [`docs/situated-presence.md`](d
 The processes and the sockets are [`docs/architecture.md`](docs/architecture.md).
 How a person starts a tour is [`docs/start_the_tour.md`](docs/start_the_tour.md).
 The overarching vision is [`docs/vision.md`](docs/vision.md).
-The notes under `docs/plans/` are just that: plans.
+The notes under `docs/plans/` are future and completed plans.
 
 ![Situated presence](docs/assets/nomind.jpg)
 
 ## What's in the box:
 
 - An asynchronous "blackboard" of event-synchronized multi-rate GPU channels backed by thin messages:
-  - fullscreen OCR
-  - UI heatmap
-  - avatar pose
-  - presence expansion
-  - gaussian splatting
-  - camera ego pose (planned)
-  - oTreat them as named blackboard channels with explicit rates:
 
 | Channel            | Typical Rate  | Primary Producer            | Primary Consumer(s)             | Coherence Unit     | 
 |--------------------|---------------|-----------------------------|---------------------------------|--------------------|
@@ -61,6 +54,7 @@ The notes under `docs/plans/` are just that: plans.
   left stays on the viewer's right. She yaws up to a quarter turn
   toward the mark. With no mark, the arms go out to frame 20 and back,
   and the body yaws about two degrees.
+  ![Presence Animation](docs/assets/tour-scroll.gif)
 
 Shader history is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
 The reason the contract looks like this is [`docs/vision.md`](docs/vision.md).
