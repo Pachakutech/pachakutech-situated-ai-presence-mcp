@@ -174,7 +174,7 @@ same socket.
 
 ## A research tour
 
-![Tour Animation](docs/assets/tour-scroll.gif)
+![Tour Animation](docs/assets/green.gif)
 
 The walk is deterministic once the loci are stored. Three doors get there.
 [`docs/start_the_tour.md`](docs/start_the_tour.md) is the procedure.
@@ -243,7 +243,7 @@ her left stays on the viewer's right. She yaws up to a quarter turn
 toward the mark. With no mark, the arms go out to frame 20 and back, and
 the body yaws about two degrees.
 
-![Presence Animation](docs/assets/tour-scroll.gif)
+![Presence Animation](docs/assets/trim-hollow.gif)
 
 The byte layout of that pose — the 181 matrices, the push constant, the
 96-byte splat — is [`docs/control-surface.md`](docs/control-surface.md).
