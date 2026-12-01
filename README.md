@@ -1,23 +1,27 @@
 # Pachakutech Presence
 
-A local agent is given one body on the compositor the person is already
-using, and a typed contract for marking that screen, speaking through
-the body, and walking a tour of the pages it cited. The package is the
-MCP binding, the `presence` CLI, and a Linux x86_64 daemon that owns
-Vulkan and Wayland. The account of what that daemon actually does is
-[`docs/situated-presence.md`](docs/situated-presence.md). The processes
-and the sockets are [`docs/architecture.md`](docs/architecture.md). How
-a person starts a tour is [`docs/start_the_tour.md`](docs/start_the_tour.md).
-Read those before the notes under `docs/plans/`.
+Both local and cloud agents may use this library to obtain a presence
+situated at the user interface. Each MCP client is given or may provide
+one avatar on the user's compositor, and is provided with a typed contract
+for reading & marking that screen, speaking through the avatar,
+walking the user through a tour of a provided knowledge base and observing
+the user's response.
+
+In this package is the MCP binding, the `presence` CLI, and a Linux x86_64
+daemon that owns Vulkan and Wayland (with ARM support in our near-term plans).
+The account of what that daemon actually does is [`docs/situated-presence.md`](docs/situated-presence.md).
+The processes and the sockets are [`docs/architecture.md`](docs/architecture.md).
+How a person starts a tour is [`docs/start_the_tour.md`](docs/start_the_tour.md).
+The overarching vision is [`docs/vision.md`](docs/vision.md).
+The notes under `docs/plans/` are just that: plans.
 
 ![Situated presence](docs/assets/nomind.jpg)
 
-## What is running
+## What you get by default
 
 - A layer-shell disc, 220 pixels on a side, idle and with a presence.
   It takes no pointer input and reserves no layout space. A
-  heat field over the captured screen chooses the seat. A visible mark
-  is written into that field as hot.
+  heat field over the captured screen chooses where it will sit.
 - A MakeHuman proxy, 181 joints, about 50,000 Gaussians, skinned and
   reconstructed on the GPU and checked against a CPU oracle at startup.
   The rig is not cut down to the 64-bone palette used for ordinary

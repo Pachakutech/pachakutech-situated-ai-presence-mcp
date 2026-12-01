@@ -2,27 +2,43 @@
 
 ## The near-term thing: a body for a model on this machine
 
-A model running on this machine can talk, and it can call tools. It has
-no place on the compositor the person is already looking at. It cannot
-put a mark on a sentence, turn toward that mark, or speak in the room.
+Today's models can talk, think and call local tools but have
+no place on the compositor the user is looking at. They cannot
+put a highlight on a sentence, interact with UI features, or each other.
 The services that do put a figure on a camera and a screen ship their
 own weights and their own account. A model whose weights you chose has
-had nowhere to stand.
+had no avatar--until this Situated Presence Renderer.
 
-This repository is that place. It is open source, it runs locally, and
-the contract is one any agent CLI already speaks. The MCP binding and
+This runtime is open source, it runs locally, and the contract is one
+any agent CLI already speaks: The MCP binding and
 the presence daemon let a model hold a presence across a conversation
 (`spawnPresence`, `addArtifact`) and act on the glass
-(`manifestHighlight`, `animatePresence`, and a tour of the pages it
-cited). The people it is for are the ones already running models on
-hardware they control.
+(`manifestHighlight`, `animatePresence`, and a knowledge base tour).
+Our first application for this runtime collects user decisions over
+given knowledge bases, publishing the most recent logged decision in a
+view on the session-local IPC surface and BibTeX artifacts.
+
+This library places cloud and local LLMs in a common Presence layer
+informed by sensory ingress(Perception), offloading and amortizing
+costs at the edge/on prem GPU; these include avatar, speech,
+fullscreen ocr, content highlighting, "memory" cataloguing, UI integration
+and the recording of T0 user decisions.
+A cursory evaluation of the token savings--in our opinion, the group
+most resistant to the "bitter lesson" and well served by local processing--can
+be found in [`frontier_token_savings.md`](frontier_token_savings.md)
 
 A tour can be driven by the model in the conversation, by a citations
 file with no model in the loop, or by the browser popup with a local
-completion endpoint. Those three starts are
-[`start_the_tour.md`](start_the_tour.md). The local endpoint is a
-sidecar process. The daemon does not call it, and the sidecar does not
-hold the body.
+completion endpoint able to be satisfied by cloud or local model.
+Those three starts are described in [`start_the_tour.md`](start_the_tour.md).
+We call that local endpoint a 'sidecar process'. Sitting outside the daemon,
+it interacts with the high-dimensional flow in the same manner as the cloud-based models:
+through a policy/command layer and queryable memories/geometries.
+This is a useful intermediate step we have arrived at--allowing for offline operation and
+indirect but audited communication between models--but the truly exciting progress is in
+the inclusion of greater intelligence within the daemon itself: Our OCR, avatar expansion,
+gaussian splatting, UI heatmap and camera ego pose estimation operate as an asynchronous "blackboard"
+of event-synchronized multi-rate GPU channels backed by a thin control contract
 
 ## The longer arc: semantic interfaces are a bridge, not the destination
 
@@ -35,7 +51,7 @@ act of perception. A manifestation is a perceptual contract: typed,
 inspectable, and reviewable, over a high-dimensional representation of
 the room.
 
-That translation step is the contract that ships, and it is a bridge toward a later one.
+That translation step is the contract that ships with this repo, but we see it as a bridge:
 Contemporary research around world models that predict and act in
 continuous, high-dimensional latent space — rather than a lossy text
 description of the world — points at a different destination: models that
@@ -50,9 +66,9 @@ registry this daemon manages stops being "a set of functions to call" and
 becomes the actual substrate the model perceives and acts within.
 Manifestations, in that world, are less like an API and more like the
 interface between a mind and a body. That's the long-term shape this is
-built toward. The near-term shape — the one worth shipping now — is simpler
-and doesn't require believing any of that to be useful: give local models a
-body, today, with the plainest, most inspectable contract available.
+built toward. The near-term shape — the one we are shipping now — is simpler
+and doesn't require believing any of that to be useful: we are giving local
+and cloud models a multimodel presence at the user interface today!.
 
 ## No Mind: there is no agent in the middle
 
