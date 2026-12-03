@@ -176,8 +176,7 @@ same socket.
 
 ![Tour Animation](docs/assets/mortal-wasteland480.gif)
 
-The walk is deterministic once the loci are stored. Three doors get there.
-[`docs/start_the_tour.md`](docs/start_the_tour.md) is the procedure.
+There are three ways to start a deterministic tour once the loci are stored:
 
 - **A frontier model** in the conversation calls `showCitations`. You
   confirm with `presence tour-start <projectId>` and leave
@@ -192,6 +191,8 @@ The walk is deterministic once the loci are stored. Three doors get there.
   native host. The popup stores the project and asks the sidecar to
   compile. The driver walks loci that are already stored. The citations
   file is the start that stores them.
+  
+[`docs/start_the_tour.md`](docs/start_the_tour.md) details the procedure further.
 
 `presence sidecar '{"op":"map", ...}'` writes a model object you already
 formed onto `sidecar.sock`. It does not call the completion server. A
@@ -233,21 +234,23 @@ one another. A heat field over the capture chooses the seat. A visible
 mark is stamped into that field as hot, so she settles somewhere other
 than the sentence she is indicating.
 
-Speech on this machine is Piper and Rhubarb. The jaw follows the audio.
-This export of the mesh has no `viseme_*` shape keys, and the log says
-so. The jaw still moves. While she is speaking, a visible mark selects a
-frame of `Point` by screen angle. Frames 1–180 are her left hand, which
-is the hand for a mark on the viewer's right. Frame 270 is her right
-hand. The camera is one half-turn about X, so the face comes forward and
-her left stays on the viewer's right. She yaws up to a quarter turn
-toward the mark. With no mark, the arms go out to frame 20 and back, and
-the body yaws about two degrees.
+Speech on this machine is currently handled by Piper and Rhubarb. Audio
+is generated from supplied text, with sentences processed asynchronously
+and in parallel but with concatenated playback and the jaw following the
+spoken audio. While the avatar is speaking, it will gesture towards an
+area of the screen--usually the highlighted text--by selecting a frame
+of `Point` which correlates to screen angle. Frames 1–140 animate her
+left hand--for items of interest on the viewer's right and 220-360 is her right
+hand (140-220 are two-handed motions). The camera rotates one half-turn
+about X--a quarter turn toward either side--as that `Point` is advanced
+towards 90 and 270. With no mark while speaking, the right arm goes out
+to frame 20 and back, and the body yaws about two degrees.
 
 ![Presence Animation](docs/assets/trim-hollow.gif)
 
-The byte layout of that pose — the 181 matrices, the push constant, the
-96-byte splat — is [`docs/control-surface.md`](docs/control-surface.md).
-The corner rule and the camera are written out in
+A discussion regarding the byte layout of that pose — the 181 matrices,
+the push constant, the 96-byte splat — is in [`docs/control-surface.md`](docs/control-surface.md).
+The corner rule and the camera are discussed in
 [`docs/situated-presence.md`](docs/situated-presence.md). Shader history
 is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
 
@@ -313,9 +316,6 @@ channel is not the one a phone has. A later one-way hand-off into a
 mobile viewer is sketched in
 [`docs/plans/browser_plugin_bridge.md`](docs/plans/browser_plugin_bridge.md)
 and is not built.
-
-Camera ego pose, named in the blackboard, is the channel those camera
-paths could feed. No tracker writes it yet.
 
 ## Install — Linux x86_64
 
