@@ -174,7 +174,7 @@ same socket.
 
 ## A research tour
 
-![Tour Animation](docs/assets/green.gif)
+![Tour Animation](docs/assets/mortal-wasteland480.gif)
 
 The walk is deterministic once the loci are stored. Three doors get there.
 [`docs/start_the_tour.md`](docs/start_the_tour.md) is the procedure.
