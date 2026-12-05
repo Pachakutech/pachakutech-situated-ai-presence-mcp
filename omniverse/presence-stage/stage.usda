@@ -1,0 +1,81 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+# Screen is one unit wide and centered on the origin. Height is screenH/screenW.
+# The fixture aspect is 1080/1920 = 0.5625. Local +X is the viewer's right. Local +Y is up.
+# /World/Heat texel (col, row) is values[row * cols + col]. Row 0 is the top edge, v = 0.
+# Mark quads use the UV box. LookAtTarget and Seat stay at the plane center until AO3.
+# presence:talking and presence:jawOpen are inspectable copies. AO2 does not write them.
+
+def Xform "World"
+{
+    def Mesh "Screen"
+    {
+        float3[] extent = [(-0.5, -0.28125, 0), (0.5, 0.28125, 0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.5, -0.28125, 0), (0.5, -0.28125, 0), (0.5, 0.28125, 0), (-0.5, 0.28125, 0)]
+        uniform token orientation = "rightHanded"
+        uniform token subdivisionScheme = "none"
+        uniform bool doubleSided = 1
+    }
+
+    def Shader "Heat"
+    {
+        custom int inputs:cols = 0
+        custom int inputs:rows = 0
+        custom float[] inputs:values = []
+    }
+
+    def Mesh "Mark_0"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
+        token visibility = "invisible"
+        uniform token subdivisionScheme = "none"
+        uniform bool doubleSided = 1
+    }
+
+    def Mesh "Mark_1"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
+        token visibility = "invisible"
+        uniform token subdivisionScheme = "none"
+        uniform bool doubleSided = 1
+    }
+
+    def Mesh "Mark_2"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
+        token visibility = "invisible"
+        uniform token subdivisionScheme = "none"
+        uniform bool doubleSided = 1
+    }
+
+    def Xform "LookAtTarget"
+    {
+        double3 xformOp:translate = (0, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Xform "Seat"
+    {
+        double3 xformOp:translate = (0, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Xform "Presence"
+    {
+        custom bool presence:talking = false
+        custom float presence:jawOpen = 0
+    }
+}
