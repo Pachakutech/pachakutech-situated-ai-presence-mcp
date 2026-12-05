@@ -17,6 +17,7 @@ build/
 
 # --- Daemon binary ---
 native/linux-x64/presence-daemon
+native/linux-aarch64/presence-daemon
 *.tgz
 
 # --- Agent / MCP Specific ---

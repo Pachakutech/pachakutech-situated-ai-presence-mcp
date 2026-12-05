@@ -63,15 +63,34 @@ dma-buf import available. The smoke tick projects splat 0 to screen
 ## Build
 
 `presence daemon start` does not run `target/debug` or `target/release`.
-It runs `../native/linux-x64/presence-daemon`, which
-`../scripts/stage-daemon.mjs` copies from the release build. From the
-repository root:
+On x64 it runs `../native/linux-x64/presence-daemon`. On arm64 it runs
+`../native/linux-aarch64/presence-daemon`. `../scripts/stage-daemon.mjs`
+copies the release build into that directory. From the repository root,
+the host build is:
 
 ```bash
 # Arch/Omarchy: pacman -S glslang
 cargo build --release --manifest-path daemon/Cargo.toml --bin presence-daemon
 node scripts/stage-daemon.mjs
 ```
+
+`npm run build:daemon` is that host release build. It does not pass
+`--target`.
+
+### aarch64
+
+`glslangValidator` runs on the host. The binary embeds that SPIR-V. The
+build does not need a JetPack SDK, a sysroot of `libnvinfer`, or the
+board. After `aarch64-linux-gnu-gcc` is installed and the target is
+added:
+
+```bash
+cargo build --release --manifest-path daemon/Cargo.toml --target aarch64-unknown-linux-gnu
+PRESENCE_DAEMON_BIN=daemon/target/aarch64-unknown-linux-gnu/release/presence-daemon \
+  PRESENCE_DAEMON_ARCH=aarch64 node scripts/stage-daemon.mjs
+```
+
+The staged file is `native/linux-aarch64/presence-daemon`.
 
 The speech and session variables have to be in the environment of the
 shell that then runs `presence daemon start`. They are listed in

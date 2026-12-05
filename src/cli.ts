@@ -27,6 +27,13 @@ import { bridgeCommand } from "./bridge/host.js";
 import { installBridge } from "./bridge/install.js";
 import { sidecarReport } from "./sidecar/doctor.js";
 import { stageSocketPath } from "./stageSocket.js";
+import {
+  CAPTURE_LOG_SENTENCE,
+  jetsonReleaseCheck,
+  linuxDaemonCheck,
+  PRESENT_PATH_SENTENCE,
+  readTegraFirstLine,
+} from "./hostPlatform.js";
 import { sidecarCommand } from "./sidecar/run.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -201,11 +208,11 @@ function canAccess(path: string): boolean {
 async function doctor() {
   const checks: Array<[string, boolean, string]> = [];
 
-  checks.push([
-    "Linux x64",
-    process.platform === "linux" && process.arch === "x64",
-    `found ${process.platform} ${process.arch}; this package's daemon is Linux x86_64 only`,
-  ]);
+  const host = linuxDaemonCheck(process.platform, process.arch);
+  checks.push(["Linux x64 or arm64", host.ok, host.note]);
+
+  const release = jetsonReleaseCheck(process.arch, readTegraFirstLine("/etc/nv_tegra_release"));
+  if (release) checks.push(["/etc/nv_tegra_release", release.ok, release.note]);
 
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   checks.push(["Node >= 18", nodeMajor >= 18, `found ${process.versions.node}`]);
@@ -251,8 +258,11 @@ async function doctor() {
 
   console.log("presence doctor\n");
   for (const [label, ok, note] of checks) {
-    console.log(`  ${ok ? "ok  " : "warn"}  ${label}${ok ? "" : `  — ${note}`}`);
+    const showNote = !ok || label === "/etc/nv_tegra_release";
+    console.log(`  ${ok ? "ok  " : "warn"}  ${label}${showNote ? `  — ${note}` : ""}`);
   }
+  console.log(`  ${PRESENT_PATH_SENTENCE}`);
+  console.log(`  ${CAPTURE_LOG_SENTENCE}`);
   for (const row of await sidecarReport(process.env)) {
     console.log(row);
   }
