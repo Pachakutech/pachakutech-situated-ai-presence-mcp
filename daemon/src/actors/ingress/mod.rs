@@ -20,6 +20,37 @@ use super::gpu_layout::{AnimatedSplatGpu, FLAG_ACTIVE, FLAG_TEXTURED_BILLBOARD};
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 
+/// Which camera colors the body. `V4l2` is `webcam_dmabuf` on
+/// `PRESENCE_WEBCAM` or `/dev/video0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraChoice {
+    V4l2,
+    Argus,
+}
+
+/// `None`, `""`, `"v4l2"`, and any other string are the USB camera.
+/// `"argus"` names the peer. The value is the variable's text, not the process environment.
+pub fn camera_choice(value: Option<&str>) -> CameraChoice {
+    match value {
+        Some("argus") => CameraChoice::Argus,
+        _ => CameraChoice::V4l2,
+    }
+}
+
+/// Unset, empty, `"v4l2"`, and `"argus"` are quiet. Any other string is one line.
+/// The Argus arm logs its own fallback when that peer is not built.
+pub fn camera_notice(value: Option<&str>) -> Option<String> {
+    match value {
+        None | Some("") | Some("v4l2") | Some("argus") => None,
+        Some(other) => Some(format!("[webcam] PRESENCE_CAMERA={other}; the camera stays v4l2")),
+    }
+}
+
+/// Until the Argus peer exists, that choice still opens the V4L2 camera.
+pub fn argus_not_built_line() -> &'static str {
+    "[webcam] argus peer is not built yet; using v4l2"
+}
+
 /// One decoded frame from any SHM capture source: RGBA8, top-left origin.
 /// Getting bytes into an actual Vulkan-visible texture (the atlas
 /// `texture_layer` indexes into) is a separate, not-yet-built step; this
@@ -227,5 +258,39 @@ mod tests {
 
         assert!(ingress.get("screen").is_none());
         assert_eq!(ingress.slot_names().count(), 1);
+    }
+
+    #[test]
+    fn gj0_1_camera_choice() {
+        assert_eq!(camera_choice(None), CameraChoice::V4l2);
+        assert_eq!(camera_choice(Some("")), CameraChoice::V4l2);
+        assert_eq!(camera_choice(Some("v4l2")), CameraChoice::V4l2);
+        assert_eq!(camera_choice(Some("argus")), CameraChoice::Argus);
+        assert_eq!(camera_choice(Some("vpi")), CameraChoice::V4l2);
+        assert_eq!(camera_choice(Some("trt")), CameraChoice::V4l2);
+        assert_eq!(camera_choice(Some("other")), CameraChoice::V4l2);
+
+        assert_eq!(camera_notice(None), None);
+        assert_eq!(camera_notice(Some("")), None);
+        assert_eq!(camera_notice(Some("v4l2")), None);
+        assert_eq!(camera_notice(Some("argus")), None);
+        assert_eq!(
+            camera_notice(Some("other")).as_deref(),
+            Some("[webcam] PRESENCE_CAMERA=other; the camera stays v4l2")
+        );
+        assert_eq!(argus_not_built_line(), "[webcam] argus peer is not built yet; using v4l2");
+    }
+
+    #[test]
+    fn gj0_overlay_match_uses_the_camera_choice() {
+        let overlay = include_str!("../../overlay.rs");
+        let start = overlay.find("camera_choice(").expect("camera choice at the webcam spawn");
+        let end = overlay[start..].find("attach_splats").expect("spawn stays ahead of the splats");
+        let arm = &overlay[start..start + end];
+        assert!(arm.contains("CameraChoice::V4l2"));
+        assert!(arm.contains("CameraChoice::Argus"));
+        assert!(arm.contains("argus_not_built_line()"));
+        assert_eq!(arm.matches("webcam_dmabuf::spawn").count(), 2);
+        assert!(!arm.contains("webcam_v4l2"));
     }
 }

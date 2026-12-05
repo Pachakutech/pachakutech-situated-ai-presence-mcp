@@ -14,8 +14,11 @@ const WINDOW = "{ x: picked.x, y: picked.y, w: picked.w, h: picked.h }";
 
 test("the sampler command is psm 3 and tsv, with no dpi", () => {
   const screen = read("../daemon/src/screen_text.rs");
+  const args = screen.slice(screen.indexOf("fn tesseract_args"), screen.indexOf("fn ocr_frame"));
+  assert.match(args, /"--psm", "3", "tsv"/);
+  assert.equal(args.includes("--dpi"), false);
   const ocr = screen.slice(screen.indexOf("fn ocr_frame"), screen.indexOf("pub fn spawn"));
-  assert.match(ocr, /\.args\(\["--psm", "3", "tsv"\]\)/);
+  assert.equal(ocr.includes("tesseract_args"), true);
   assert.equal(ocr.includes("--dpi"), false);
   assert.equal(ocr.includes('"6"'), false);
   assert.equal(ocr.match(/Command::new\("tesseract"\)/g)?.length, 1);

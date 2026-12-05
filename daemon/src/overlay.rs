@@ -26,7 +26,10 @@ use crate::highlight::{aim_heat_rects, expand_paint_rect, paint_mark, rects_shar
 use crate::task::{TintMark, TintSample};
 use crate::actors::ingress::screen_wlr::WlrScreenSource;
 use crate::actors::ingress::webcam_dmabuf::{self, WebcamMsg, WEBCAM_YIELD_ACK};
-use crate::actors::ingress::{DmabufFrame, DmabufPlane, FrameSource, IngressFrame, DRM_FORMAT_RG88};
+use crate::actors::ingress::{
+    argus_not_built_line, camera_choice, camera_notice, CameraChoice, DmabufFrame, DmabufPlane, FrameSource,
+    IngressFrame, DRM_FORMAT_RG88,
+};
 use crate::avatar::AvatarActor;
 use crate::avatar_expand::AvatarExpand;
 use crate::pipeline::SplatPipeline;
@@ -3412,12 +3415,27 @@ pub fn run(
 
     let (requeue_tx, requeue_rx) = std::sync::mpsc::channel();
     gpu.set_webcam_requeue(requeue_tx);
-    let webcam_rx = webcam_dmabuf::spawn(
-        webcam_dmabuf::device_path(),
-        capture_enabled.clone(),
-        capture_wake.clone(),
-        requeue_rx,
-    );
+    let camera = std::env::var("PRESENCE_CAMERA").ok();
+    if let Some(line) = camera_notice(camera.as_deref()) {
+        eprintln!("{line}");
+    }
+    let webcam_rx = match camera_choice(camera.as_deref()) {
+        CameraChoice::V4l2 => webcam_dmabuf::spawn(
+            webcam_dmabuf::device_path(),
+            capture_enabled.clone(),
+            capture_wake.clone(),
+            requeue_rx,
+        ),
+        CameraChoice::Argus => {
+            eprintln!("{}", argus_not_built_line());
+            webcam_dmabuf::spawn(
+                webcam_dmabuf::device_path(),
+                capture_enabled.clone(),
+                capture_wake.clone(),
+                requeue_rx,
+            )
+        }
+    };
 
     let (projected, projected_bytes) = pipeline.projected_buffer();
     gpu.attach_splats(vk, projected, projected_bytes)?;

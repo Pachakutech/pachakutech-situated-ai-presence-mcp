@@ -223,15 +223,73 @@ fn write_ppm(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> st
     file.write_all(&rgb)
 }
 
-fn ocr_frame(frame: &IngressFrame, dir: &std::path::Path) -> Result<Reading, String> {
+/// Words from one capture. `spawn` adds the bookkeeping around a published reading.
+struct WordColumns {
+    text: Vec<String>,
+    x: Vec<i32>,
+    y: Vec<i32>,
+    w: Vec<i32>,
+    h: Vec<i32>,
+    conf: Vec<f32>,
+}
+
+trait ScreenReader: Send {
+    fn read(&mut self, frame: &IngressFrame) -> Result<WordColumns, String>;
+}
+
+struct TesseractReader {
+    dir: PathBuf,
+}
+
+impl ScreenReader for TesseractReader {
+    fn read(&mut self, frame: &IngressFrame) -> Result<WordColumns, String> {
+        ocr_frame(frame, &self.dir)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReaderChoice {
+    Tesseract,
+    Trt,
+}
+
+/// `None`, `""`, `"tesseract"`, `"vpi"`, and any other string are Tesseract.
+/// `"trt"` names the engine. The value is the variable's text, not the process environment.
+fn reader_choice(value: Option<&str>) -> ReaderChoice {
+    match value {
+        Some("trt") => ReaderChoice::Trt,
+        _ => ReaderChoice::Tesseract,
+    }
+}
+
+/// Unset, empty, `"tesseract"`, and `"trt"` are quiet. `"vpi"` is the rescale note.
+/// Any other string is one line. The TensorRT arm logs its own fallback.
+fn reader_notice(value: Option<&str>) -> Option<String> {
+    match value {
+        None | Some("") | Some("tesseract") | Some("trt") => None,
+        Some("vpi") => Some("[screen-text] vpi rescales a frame; the reader stays tesseract".to_string()),
+        Some(other) => Some(format!("[screen-text] PRESENCE_SCREEN_TEXT={other}; the reader stays tesseract")),
+    }
+}
+
+fn trt_not_built_line() -> &'static str {
+    "[screen-text] tensorrt reader is not built yet; using tesseract"
+}
+
+/// `ppm`, `base`, then the page-mode TSV arguments. No `--dpi`.
+fn tesseract_args(ppm: &std::path::Path, base: &std::path::Path) -> Vec<String> {
+    let mut args = vec![ppm.display().to_string(), base.display().to_string()];
+    args.extend(["--psm", "3", "tsv"].map(str::to_string));
+    args
+}
+
+fn ocr_frame(frame: &IngressFrame, dir: &std::path::Path) -> Result<WordColumns, String> {
     let ppm = dir.join("frame.ppm");
     let base = dir.join("frame");
     write_ppm(&ppm, frame.width, frame.height, &frame.rgba).map_err(|e| format!("ppm: {e}"))?;
     // The whole output is a page. A crop of a box stays on the block mode.
     let output = Command::new("tesseract")
-        .arg(&ppm)
-        .arg(&base)
-        .args(["--psm", "3", "tsv"])
+        .args(tesseract_args(&ppm, &base))
         .output()
         .map_err(|e| format!("tesseract: {e}"))?;
     if !output.status.success() {
@@ -241,20 +299,7 @@ fn ocr_frame(frame: &IngressFrame, dir: &std::path::Path) -> Result<Reading, Str
     let tsv_path = PathBuf::from(format!("{}.tsv", base.display()));
     let tsv = std::fs::read_to_string(&tsv_path).map_err(|e| format!("tsv: {e}"))?;
     let (text, x, y, w, h, conf) = parse_tsv(&tsv);
-    Ok(Reading {
-        seq: 0,
-        engine_frame: 0,
-        at: Instant::now(),
-        worked: Duration::ZERO,
-        width: frame.width,
-        height: frame.height,
-        text,
-        x,
-        y,
-        w,
-        h,
-        conf,
-    })
+    Ok(WordColumns { text, x, y, w, h, conf })
 }
 
 /// Lazy worker. One copy, one recognizer pass, one posted message. The thread
@@ -263,6 +308,17 @@ pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>) {
     let _ = thread::Builder::new().name("screen-text".into()).spawn(move || {
         let dir = std::env::temp_dir().join("presence-screen-text");
         let _ = std::fs::create_dir_all(&dir);
+        let raw = std::env::var("PRESENCE_SCREEN_TEXT").ok();
+        if let Some(line) = reader_notice(raw.as_deref()) {
+            eprintln!("{line}");
+        }
+        let mut reader: Box<dyn ScreenReader> = match reader_choice(raw.as_deref()) {
+            ReaderChoice::Tesseract => Box::new(TesseractReader { dir }),
+            ReaderChoice::Trt => {
+                eprintln!("{}", trt_not_built_line());
+                Box::new(TesseractReader { dir })
+            }
+        };
         let mut src: Option<WlrScreenSource> = None;
         let mut seq = 0u64;
         loop {
@@ -310,13 +366,23 @@ pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>) {
                     continue;
                 }
             };
-            match ocr_frame(&frame, &dir) {
-                Ok(mut reading) => {
+            match reader.read(&frame) {
+                Ok(columns) => {
                     seq += 1;
-                    reading.seq = seq;
-                    reading.engine_frame = engine_frame;
-                    reading.at = Instant::now();
-                    reading.worked = started.elapsed();
+                    let reading = Reading {
+                        seq,
+                        engine_frame,
+                        at: Instant::now(),
+                        worked: started.elapsed(),
+                        width: frame.width,
+                        height: frame.height,
+                        text: columns.text,
+                        x: columns.x,
+                        y: columns.y,
+                        w: columns.w,
+                        h: columns.h,
+                        conf: columns.conf,
+                    };
                     let n = reading.text.len();
                     let ms = reading.worked.as_millis();
                     if memory.publish(reading) {
@@ -424,5 +490,37 @@ mod tests {
         blank_disc(&mut rgba, 16, 16, 0, 0, 0);
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
         assert_eq!(&rgba[i..i + 4], &[128, 128, 128, 255]);
+    }
+
+    #[test]
+    fn gj0_1_reader_choice() {
+        assert_eq!(reader_choice(None), ReaderChoice::Tesseract);
+        assert_eq!(reader_choice(Some("")), ReaderChoice::Tesseract);
+        assert_eq!(reader_choice(Some("tesseract")), ReaderChoice::Tesseract);
+        assert_eq!(reader_choice(Some("trt")), ReaderChoice::Trt);
+        assert_eq!(reader_choice(Some("vpi")), ReaderChoice::Tesseract);
+        assert_eq!(reader_choice(Some("argus")), ReaderChoice::Tesseract);
+        assert_eq!(reader_choice(Some("other")), ReaderChoice::Tesseract);
+
+        assert_eq!(reader_notice(None), None);
+        assert_eq!(reader_notice(Some("")), None);
+        assert_eq!(reader_notice(Some("tesseract")), None);
+        assert_eq!(reader_notice(Some("trt")), None);
+        assert_eq!(
+            reader_notice(Some("vpi")).as_deref(),
+            Some("[screen-text] vpi rescales a frame; the reader stays tesseract")
+        );
+        assert_eq!(
+            reader_notice(Some("other")).as_deref(),
+            Some("[screen-text] PRESENCE_SCREEN_TEXT=other; the reader stays tesseract")
+        );
+        assert_eq!(trt_not_built_line(), "[screen-text] tensorrt reader is not built yet; using tesseract");
+    }
+
+    #[test]
+    fn gj0_2_tesseract_args_are_psm_3_tsv() {
+        let args = tesseract_args(std::path::Path::new("frame.ppm"), std::path::Path::new("frame"));
+        assert_eq!(args, ["frame.ppm", "frame", "--psm", "3", "tsv"].map(str::to_string).to_vec());
+        assert!(args.iter().all(|arg| !arg.contains("--dpi")));
     }
 }
