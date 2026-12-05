@@ -26,6 +26,7 @@ mod note_text;
 mod registry;
 mod socket;
 mod speech;
+mod stage;
 mod splat_sprites;
 mod vulkan;
 
