@@ -3,6 +3,8 @@
 Reads ``PSTG`` and ``PSTF`` datagrams from ``stage.sock`` and draws one screen
 plane, one heat texture, and up to three mark quads. The same tick springs
 ``/World/LookAtTarget`` and ``/World/Seat``, and samples the jaw from ``PSTF``.
+``PRESENCE_ACE_USD`` payloads ``/World/Avatar``. A named animation-graph
+character receives the talking bool and the jaw sample through ``set_variable``.
 Importing this module does not import ``pxr`` and does not open a socket. Kit,
 when it is present, calls :func:`apply` once per tick inside one USD change block.
 
@@ -33,6 +35,52 @@ LOOK_OMEGA = 8.0
 # One line for the first datagram this process cannot use. Tests reset it.
 _skip_logged = False
 _skip_lock = threading.Lock()
+# One line per missing ACE file, and one line per missing graph character.
+# A later apply that finds the file or the handle arms the log again.
+_ace_lock = threading.Lock()
+_missing_usd_path = None
+_missing_character_path = None
+_failed_set_variable_path = None
+
+
+def _log_once(kind, path, line):
+    """Print ``line`` once for this ``path`` until the path changes or is cleared."""
+    global _missing_usd_path, _missing_character_path, _failed_set_variable_path
+    with _ace_lock:
+        if kind == "usd":
+            current = _missing_usd_path
+        elif kind == "character":
+            current = _missing_character_path
+        else:
+            current = _failed_set_variable_path
+        if current == path:
+            return
+        if kind == "usd":
+            _missing_usd_path = path
+        elif kind == "character":
+            _missing_character_path = path
+        else:
+            _failed_set_variable_path = path
+    print(line, file=sys.stderr)
+
+
+def _clear_logged(kind):
+    global _missing_usd_path, _missing_character_path
+    with _ace_lock:
+        if kind == "usd":
+            _missing_usd_path = None
+        else:
+            _missing_character_path = None
+
+
+def _env_text(env, key):
+    """A stripped string from ``env``, or empty when the variable is unset."""
+    if not env:
+        return ""
+    value = env.get(key)
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
 
 
 def plane_point(u, v, aspect_h):
@@ -131,6 +179,7 @@ class Plane:
             "presence:gestureTheta": 0.0,
             "presence:gestureYaw": 0.0,
         }
+        self.avatar_payloads = []
         self.heat_writes = 0
 
     def set_screen(self, width, height):
@@ -162,6 +211,13 @@ class Plane:
 
     def set_presence(self, values):
         self.presence.update(values)
+
+    def set_avatar_payloads(self, paths):
+        """Replace the payload list on ``/World/Avatar``. The same list is left in place."""
+        paths = [str(path) for path in paths]
+        if paths == self.avatar_payloads:
+            return
+        self.avatar_payloads = paths
 
 
 PLANE = Plane()
@@ -501,30 +557,98 @@ def _write_presence(stage, pstg, pstf, now_ns):
         else:
             values["presence:jawOpen"] = 0.0
     stage.set_presence(values)
+    return values
 
 
-def apply(mailbox, stage=None, now_ns=None, dt=None):
+def _bind_avatar(stage, env):
+    """Payload ``/World/Avatar`` from ``PRESENCE_ACE_USD``.
+
+    Unset or empty clears the list. A path that is not a file logs once and
+    leaves the list empty. The character's joints are not rewritten.
+    """
+    path = _env_text(env, "PRESENCE_ACE_USD")
+    if not path:
+        stage.set_avatar_payloads([])
+        return
+    if not os.path.isfile(path):
+        stage.set_avatar_payloads([])
+        _log_once("usd", path, f"[stage] PRESENCE_ACE_USD {path} is not a file")
+        return
+    _clear_logged("usd")
+    stage.set_avatar_payloads([path])
+
+
+def _omniverse_get_character(path):
+    """Kit's ``get_character``. The import stays inside the call."""
+    try:
+        import omni.anim.graph.core as graph
+    except ImportError:
+        return None
+    return graph.get_character(path)
+
+
+def _push_graph(values, env, get_character, stage):
+    """Write the talking bool and the jaw sample, and no other graph variable.
+
+    This runs only when ``PRESENCE_ACE_SKEL`` is non-empty and the Kit stage
+    is live, or when a test passes ``get_character``. The name strings are
+    the operator's, with nothing prepended. Outside Play, ``get_character``
+    may return no handle. The prims have already moved.
+    """
+    skel = _env_text(env, "PRESENCE_ACE_SKEL")
+    if not skel:
+        return
+    getter = get_character
+    if getter is None:
+        if not isinstance(stage, PxrPlane):
+            return
+        getter = _omniverse_get_character
+    try:
+        character = getter(skel)
+    except Exception:
+        character = None
+    if not character:
+        _log_once("character", skel, f"[stage] no animation-graph character at {skel}")
+        return
+    _clear_logged("character")
+    talking_name = _env_text(env, "PRESENCE_ACE_VAR_TALKING")
+    jaw_name = _env_text(env, "PRESENCE_ACE_VAR_JAW")
+    try:
+        if talking_name:
+            character.set_variable(talking_name, bool(values.get("presence:talking", False)))
+        if jaw_name:
+            character.set_variable(jaw_name, float(values.get("presence:jawOpen", 0.0)))
+    except Exception:
+        _log_once("set_variable", skel, f"[stage] set_variable failed at {skel}")
+
+
+def apply(mailbox, stage=None, now_ns=None, dt=None, env=None, get_character=None):
     """Paint the newest snapshot and integrate one tick. This function does no socket I/O.
 
     ``stage`` defaults to the module stand-in. The Kit tick passes a
     :class:`PxrPlane` and the update ``dt``. ``now_ns`` defaults to
     ``time.monotonic_ns()``. A missing ``dt`` does not step the springs.
+    ``env`` defaults to an empty mapping, so a process environment does not
+    change a test. :func:`kit_tick` passes the process environment.
+    ``get_character`` is the stand-in seam for ``omni.anim.graph``.
     """
     stage = PLANE if stage is None else stage
     if now_ns is None:
         now_ns = time.monotonic_ns()
+    if env is None:
+        env = {}
     pstg, pstf, disconnected = mailbox.peek()
-    if disconnected:
+    mouth = None
+    if disconnected or (pstg is not None and (pstg["hidden"] or _stale(pstg, now_ns))):
         clear_plane(stage)
-        return
-    if pstg is None:
-        return
-    if pstg["hidden"] or _stale(pstg, now_ns):
-        clear_plane(stage)
-        return
-    _paint(stage, pstg)
-    _follow(stage, pstg, dt)
-    _write_presence(stage, pstg, pstf, now_ns)
+        mouth = {"presence:talking": False, "presence:jawOpen": 0.0}
+    elif pstg is not None:
+        _paint(stage, pstg)
+        _follow(stage, pstg, dt)
+        mouth = _write_presence(stage, pstg, pstf, now_ns)
+    _bind_avatar(stage, env)
+    if mouth is not None:
+        _push_graph(mouth, env, get_character, stage)
 
 
 def stage_socket_path(env=None):
@@ -641,16 +765,20 @@ def kit_dt(event):
     return dt
 
 
-def kit_tick(mailbox, plane, event=None):
+def kit_tick(mailbox, plane, event=None, env=None):
     """One Kit update. ``apply`` runs inside one USD change block."""
     from pxr import Sdf
 
+    if env is None:
+        env = os.environ
     with Sdf.ChangeBlock():
-        apply(mailbox, plane, dt=kit_dt(event))
+        apply(mailbox, plane, dt=kit_dt(event), env=env)
 
 
 def install(env=None):
     """Start the reader. Under Kit, subscribe the update stream to :func:`kit_tick`."""
+    if env is None:
+        env = os.environ
     mailbox = Mailbox()
     start_reader(mailbox, env=env)
     try:
@@ -663,9 +791,10 @@ def install(env=None):
         print("[stage] Kit has no stage open; open stage.usda.", file=sys.stderr)
         return mailbox
     plane = PxrPlane(usd_stage)
+    _bind_avatar(plane, env)
     stream = omni.kit.app.get_app().get_update_event_stream()
     mailbox.kit_subscription = stream.create_subscription_to_pop(
-        lambda event: kit_tick(mailbox, plane, event),
+        lambda event, plane=plane, env=env: kit_tick(mailbox, plane, event, env),
         name="presence-stage",
     )
     return mailbox
@@ -683,6 +812,7 @@ class PxrPlane:
         self._missing = set()
         self.look_spring = LookSpring()
         self.seat_spring = LookSpring()
+        self.avatar_payloads = []
 
     def _prim(self, path):
         prim = self.stage.GetPrimAtPath(path)
@@ -752,6 +882,20 @@ class PxrPlane:
                 _set_bool(prim, name, value)
             else:
                 _set_float(prim, name, value)
+
+    def set_avatar_payloads(self, paths):
+        """Reference the ACE file. The prim's own transform is left alone."""
+        paths = [str(path) for path in paths]
+        if paths == self.avatar_payloads:
+            return
+        prim = self._prim("/World/Avatar")
+        if prim is None:
+            return
+        payloads = prim.GetPayloads()
+        payloads.ClearPayloads()
+        for asset in paths:
+            payloads.AddPayload(asset)
+        self.avatar_payloads = paths
 
     def _set_xy(self, path, x, y):
         prim = self._prim(path)

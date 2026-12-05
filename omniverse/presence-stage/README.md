@@ -27,11 +27,29 @@ Both prims use one critically damped spring, `LOOK_OMEGA` 8, so a step settles i
 
 The heat is the grid from the present fence, published at most ten times a second, so it is already a frame or two behind the marks it was stamped with.
 
+## What the peer writes, and what a graph reads
+
+`/World/Avatar` payloads the file named by `PRESENCE_ACE_USD`. Unset or empty, that prim's payload list stays empty and the markers above still move. A path that is not a file logs once, `[stage] PRESENCE_ACE_USD <path> is not a file`, and the list stays empty. The peer does not rewrite the character's joints, blend shapes, or Animation Graph, and it does not add a root rotation. The stage and the ACE rig are both Y up, with X to the avatar's left and Z forward, the same triple as `avatar_manifest.json`. A Z-up file is fixed by the operator.
+
+`presence-daemon` does not read `PRESENCE_ACE_USD`, `PRESENCE_ACE_SKEL`, `PRESENCE_ACE_VAR_TALKING`, or `PRESENCE_ACE_VAR_JAW`. The Gaussian stays on the layer-shell.
+
+| Peer writes | A graph reads it by |
+| --- | --- |
+| `/World/LookAtTarget` translation | aiming at that prim. The peer does not write a Vector3 look variable |
+| `/World/Seat` translation | the same kind of prim binding, if the operator wants one |
+| `/World/Presence.presence:talking` | the inspectable copy. The graph input is `set_variable`, below |
+| `/World/Presence.presence:jawOpen` | the jaw from `sample_jaw` on `PSTF`, 0 closed, 1 open |
+| `/World/Screen` | the desktop aspect, width 1 |
+
+On the apply tick, after the prims move, a non-empty `PRESENCE_ACE_SKEL` on the Kit stage calls `omni.anim.graph.core.get_character` with that path. A handle and a non-empty `PRESENCE_ACE_VAR_TALKING` calls `set_variable` with the operator's name and the talking bool. A handle and a non-empty `PRESENCE_ACE_VAR_JAW` calls `set_variable` with the sampled jaw. The name is the bare string the operator set. The peer does not prepend `graph:variable:`. Those calls apply in Play. Outside Play the prims still move. A missing handle logs once, `[stage] no animation-graph character at <path>`, and later ticks stay quiet until the path changes or a handle appears.
+
+The jaw float is the cue sample. Piper keeps the voice. This peer does not open an AnimationDataService stream and does not send PCM.
+
 ## How a tick runs
 
 A reader thread connects to `PRESENCE_STAGE_SOCKET` when that variable is non-empty. Otherwise it uses `$XDG_RUNTIME_DIR/pachakutech/stage.sock`, or `/tmp/pachakutech/stage.sock` when `XDG_RUNTIME_DIR` is unset. The socket is `SOCK_SEQPACKET`. Each `recv` is one JSON object. The mailbox keeps the newest `PSTG` and the newest `PSTF`. A burst of grids becomes one snapshot. A refused connection retries every second on that thread. `PSTF` is the cue curve for `sample_jaw`. It does not change the texture.
 
-`apply(mailbox)` does no socket I/O. Under Kit it runs once per update, inside one USD change block, and the update event supplies `dt`. A missing `dt` does not step the springs. A `hidden` snapshot, a snapshot whose `sampledNs` is older than `ttlMs` against `time.monotonic_ns()`, and a disconnect all clear the texture, hide the three mark quads, return the seat and the look-at prim to the origin, and store jaw 0 and talking false. The subtraction uses `CLOCK_MONOTONIC`, which is what CPython reads on Linux. A datagram whose magic is neither `PSTG` nor `PSTF`, or whose version is not 1, is skipped with one log line. A decode error leaves the previous mailbox entry in place. `PSTF` does not change the heat texture.
+`apply(mailbox)` does no socket I/O. Under Kit it runs once per update, inside one USD change block, and the update event supplies `dt`. The same tick payloads `/World/Avatar` and, when the operator named a SkelRoot, writes the two graph scalars. A missing `dt` does not step the springs. A `hidden` snapshot, a snapshot whose `sampledNs` is older than `ttlMs` against `time.monotonic_ns()`, and a disconnect all clear the texture, hide the three mark quads, return the seat and the look-at prim to the origin, and store jaw 0 and talking false. The subtraction uses `CLOCK_MONOTONIC`, which is what CPython reads on Linux. A datagram whose magic is neither `PSTG` nor `PSTF`, or whose version is not 1, is skipped with one log line. A decode error leaves the previous mailbox entry in place. `PSTF` does not change the heat texture.
 
 ## Run
 

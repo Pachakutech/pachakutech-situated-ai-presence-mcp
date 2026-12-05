@@ -13,6 +13,8 @@
 # Seat springs to the disc center. LOOK_OMEGA is 8.
 # presence:talking, presence:jawOpen, presence:gestureTheta, and presence:gestureYaw
 # are inspectable copies. gestureTheta does not rotate a joint.
+# /World/Avatar stays empty until PRESENCE_ACE_USD names a file.
+# The peer does not add a root rotation. Y is up, matching the ACE rig.
 
 def Xform "World"
 {
@@ -82,5 +84,9 @@ def Xform "World"
         custom float presence:jawOpen = 0
         custom float presence:gestureTheta = 0
         custom float presence:gestureYaw = 0
+    }
+
+    def Xform "Avatar"
+    {
     }
 }

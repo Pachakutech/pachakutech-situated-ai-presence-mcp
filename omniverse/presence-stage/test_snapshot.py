@@ -1,7 +1,8 @@
-"""AO2 and AO3. System Python. This file does not import pxr."""
+"""AO2, AO3, and AO5. System Python. This file does not import pxr."""
 
 import json
 import math
+import os
 import socket
 import sys
 import tempfile
@@ -627,6 +628,265 @@ class Ao3Springs(unittest.TestCase):
         self.assertEqual(hidden_stage.presence["presence:jawOpen"], 0.0)
         self.assertIs(hidden_stage.presence["presence:talking"], False)
         self.assertIsNone(tomb.peek()[1])
+
+
+ACE_ENV = (
+    "PRESENCE_ACE_USD",
+    "PRESENCE_ACE_SKEL",
+    "PRESENCE_ACE_VAR_TALKING",
+    "PRESENCE_ACE_VAR_JAW",
+)
+SKEL = "/World/Avatar/SkelRoot"
+
+
+class GraphCharacter:
+    """Stand-in for an Omniverse animation-graph character. No ``omni`` import."""
+
+    def __init__(self):
+        self.handle = self
+        self.calls = []
+        self.paths = []
+
+    def get(self, path):
+        self.paths.append(path)
+        return self.handle
+
+    def set_variable(self, name, value):
+        self.calls.append((name, value))
+
+
+class Ao5Avatar(unittest.TestCase):
+    def setUp(self):
+        snapshot._missing_usd_path = None
+        snapshot._missing_character_path = None
+        snapshot._failed_set_variable_path = None
+
+    def test_ao5_1_unset_usd_leaves_avatar_empty_and_look_at_follows(self):
+        text = (HERE / "stage.usda").read_text()
+        self.assertIn("/World/Avatar", usda_prim_paths(text))
+        self.assertNotIn("@", text)
+        self.assertNotIn("payload =", text)
+        readme = (HERE / "README.md").read_text()
+        self.assertIn("| Peer writes | A graph reads it by |", readme)
+        self.assertIn("The peer does not prepend `graph:variable:`.", readme)
+
+        now = T0
+        aim = {"id": "a", "u": 0.0, "v": 0.0, "w": 0.2, "h": 0.2}
+        box = snapshot.Mailbox()
+        stage = snapshot.Plane()
+        box.offer(pstg(aim=aim, talking=False, sampled_ns=now))
+        target = snapshot.plane_point(0.1, 0.1, ASPECT)
+        snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0, env={})
+        self.assertEqual(stage.avatar_payloads, [])
+        moved = _dist(stage.look_at)
+        self.assertGreater(moved, 0.0)
+        self.assertLess(moved, _dist(target))
+        _settle(box, stage, now)
+        self.assertAlmostEqual(stage.look_at[0], target[0], places=6)
+        self.assertAlmostEqual(stage.look_at[1], target[1], places=6)
+        self.assertEqual(stage.seat, (0.0, 0.0))
+        self.assertEqual(stage.avatar_payloads, [])
+        for blank in ("", "   "):
+            snapshot.apply(box, stage, now_ns=now, dt=0, env={"PRESENCE_ACE_USD": blank})
+            self.assertEqual(stage.avatar_payloads, [])
+            self.assertAlmostEqual(stage.look_at[0], target[0], places=6)
+
+    def test_ao5_2_missing_usd_logs_once(self):
+        now = T0
+        aim = {"id": "a", "u": 0.0, "v": 0.0, "w": 0.2, "h": 0.2}
+        with tempfile.TemporaryDirectory(prefix="ace-missing-") as directory:
+            path = str(Path(directory) / "avatar.usda")
+            env = {"PRESENCE_ACE_USD": path}
+            line = f"[stage] PRESENCE_ACE_USD {path} is not a file"
+            box = snapshot.Mailbox()
+            stage = snapshot.Plane()
+            box.offer(pstg(aim=aim, sampled_ns=now))
+            err = StringIO()
+            with redirect_stderr(err):
+                snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0, env=env)
+                snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0, env=env)
+            self.assertEqual(err.getvalue().count(line), 1)
+            self.assertEqual(stage.avatar_payloads, [])
+            self.assertGreater(_dist(stage.look_at), 0.0)
+
+            Path(path).write_text("#usda 1.0\n")
+            snapshot.apply(box, stage, now_ns=now, dt=0, env=env)
+            self.assertEqual(stage.avatar_payloads, [path])
+
+            os.remove(path)
+            again = StringIO()
+            with redirect_stderr(again):
+                snapshot.apply(box, stage, now_ns=now, dt=0, env=env)
+            self.assertEqual(again.getvalue().count(line), 1)
+            self.assertEqual(stage.avatar_payloads, [])
+
+    def test_ao5_3_existing_usda_is_the_payload_string(self):
+        self.assertNotIn("pxr", sys.modules)
+        token = "ao5-payload-token-not-inlined"
+        path = None
+        try:
+            handle = tempfile.NamedTemporaryFile(
+                prefix="ace-avatar-", suffix=".usda", delete=False, mode="w"
+            )
+            path = handle.name
+            handle.write(f"#usda 1.0\n# {token}\n")
+            handle.close()
+            now = T0
+            box = snapshot.Mailbox()
+            stage = snapshot.Plane()
+            box.offer(pstg(sampled_ns=now))
+            env = {"PRESENCE_ACE_USD": path}
+            snapshot.apply(box, stage, now_ns=now, env=env)
+            self.assertEqual(stage.avatar_payloads, [path])
+            self.assertNotIn(token, stage.avatar_payloads[0])
+            snapshot.apply(box, stage, now_ns=now, env=env)
+            self.assertEqual(stage.avatar_payloads, [path])
+        finally:
+            if path is not None:
+                os.unlink(path)
+        self.assertNotIn("pxr", sys.modules)
+        self.assertFalse(any(name == "omni" or name.startswith("omni.") for name in sys.modules))
+
+    def test_ao5_4_set_variable_uses_the_operator_names(self):
+        character = GraphCharacter()
+        env = {
+            "PRESENCE_ACE_SKEL": SKEL,
+            "PRESENCE_ACE_VAR_TALKING": "isTalking",
+            "PRESENCE_ACE_VAR_JAW": "jawOpen",
+        }
+        now = T0 + 160_000_000
+        box = snapshot.Mailbox()
+        stage = snapshot.Plane()
+        box.offer(pstg(talking=True, sampled_ns=T0))
+        box.offer(_face_at(0.16, list(FADE_CUES), duration=0.5))
+        snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0, env=env, get_character=character.get)
+        self.assertEqual([name for name, _value in character.calls], ["isTalking", "jawOpen"])
+        self.assertIs(character.calls[0][1], True)
+        self.assertAlmostEqual(character.calls[1][1], 0.85, places=6)
+        self.assertEqual(character.paths, [SKEL])
+
+        jaw_only = GraphCharacter()
+        jaw_env = {
+            "PRESENCE_ACE_SKEL": SKEL,
+            "PRESENCE_ACE_VAR_TALKING": "",
+            "PRESENCE_ACE_VAR_JAW": "jawOpen",
+        }
+        snapshot.apply(box, stage, now_ns=now, dt=0, env=jaw_env, get_character=jaw_only.get)
+        self.assertEqual([name for name, _value in jaw_only.calls], ["jawOpen"])
+
+    def test_ao5_4_empty_skel_still_moves_the_prims(self):
+        seen = []
+
+        def getter(path):
+            seen.append(path)
+            raise AssertionError(path)
+
+        env = {
+            "PRESENCE_ACE_SKEL": "",
+            "PRESENCE_ACE_VAR_TALKING": "isTalking",
+            "PRESENCE_ACE_VAR_JAW": "jawOpen",
+        }
+        now = T0
+        aim = {"id": "a", "u": 0.0, "v": 0.0, "w": 0.2, "h": 0.2}
+        box = snapshot.Mailbox()
+        stage = snapshot.Plane()
+        box.offer(pstg(aim=aim, seat_uv=(0.0, 0.0), talking=True, sampled_ns=now))
+        snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0, env=env, get_character=getter)
+        self.assertEqual(seen, [])
+        self.assertGreater(_dist(stage.look_at), 0.0)
+        self.assertGreater(_dist(stage.seat), 0.0)
+        self.assertEqual(stage.avatar_payloads, [])
+
+    def test_ao5_4_missing_character_logs_once(self):
+        character = GraphCharacter()
+        character.handle = None
+        env = {
+            "PRESENCE_ACE_SKEL": SKEL,
+            "PRESENCE_ACE_VAR_TALKING": "isTalking",
+            "PRESENCE_ACE_VAR_JAW": "jawOpen",
+        }
+        other = "/World/Avatar/Other"
+        now = T0
+        aim = {"id": "a", "u": 0.0, "v": 0.0, "w": 0.2, "h": 0.2}
+        box = snapshot.Mailbox()
+        stage = snapshot.Plane()
+        box.offer(pstg(aim=aim, talking=True, sampled_ns=now))
+        line = f"[stage] no animation-graph character at {SKEL}"
+        err = StringIO()
+        with redirect_stderr(err):
+            snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0, env=env, get_character=character.get)
+            snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0, env=env, get_character=character.get)
+        self.assertEqual(err.getvalue().count(line), 1)
+        self.assertEqual(character.calls, [])
+        self.assertEqual(character.paths, [SKEL, SKEL])
+        self.assertGreater(_dist(stage.look_at), 0.0)
+
+        other_line = f"[stage] no animation-graph character at {other}"
+        changed = StringIO()
+        with redirect_stderr(changed):
+            snapshot.apply(
+                box,
+                stage,
+                now_ns=now,
+                dt=0,
+                env={**env, "PRESENCE_ACE_SKEL": other},
+                get_character=character.get,
+            )
+        self.assertEqual(changed.getvalue().count(other_line), 1)
+
+        character.handle = character
+        found = StringIO()
+        with redirect_stderr(found):
+            snapshot.apply(box, stage, now_ns=now, dt=0, env=env, get_character=character.get)
+        self.assertEqual(found.getvalue(), "")
+        self.assertEqual([name for name, _value in character.calls], ["isTalking", "jawOpen"])
+
+        character.handle = None
+        character.calls.clear()
+        lost = StringIO()
+        with redirect_stderr(lost):
+            snapshot.apply(box, stage, now_ns=now, dt=0, env=env, get_character=character.get)
+        self.assertEqual(lost.getvalue().count(line), 1)
+        self.assertEqual(character.calls, [])
+
+    def test_ao5_4_plane_does_not_import_the_graph(self):
+        env = {
+            "PRESENCE_ACE_SKEL": SKEL,
+            "PRESENCE_ACE_VAR_TALKING": "isTalking",
+            "PRESENCE_ACE_VAR_JAW": "jawOpen",
+        }
+        now = T0
+        aim = {"id": "a", "u": 0.0, "v": 0.0, "w": 0.2, "h": 0.2}
+        box = snapshot.Mailbox()
+        stage = snapshot.Plane()
+        box.offer(pstg(aim=aim, sampled_ns=now))
+        err = StringIO()
+        with redirect_stderr(err):
+            snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0, env=env)
+        self.assertEqual(err.getvalue(), "")
+        self.assertGreater(_dist(stage.look_at), 0.0)
+        self.assertNotIn("pxr", sys.modules)
+        self.assertNotIn("omni.anim.graph.core", sys.modules)
+
+    def test_ao5_5_daemon_does_not_read_the_ace_env(self):
+        source = (HERE / "snapshot.py").read_text()
+        for needle in ACE_ENV:
+            self.assertIn(needle, source)
+        self.assertNotIn("graph:variable:", source)
+        self.assertNotIn("AnimationDataService", source)
+        self.assertNotIn("mouthClose", source)
+        hits = []
+        root = REPO / "daemon"
+        for path in root.rglob("*"):
+            if not path.is_file() or "target" in path.parts:
+                continue
+            if path.suffix not in {".rs", ".toml", ".md", ".json", ".txt", ".lock"}:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for needle in ACE_ENV:
+                if needle in text:
+                    hits.append(f"{path.relative_to(REPO)}: {needle}")
+        self.assertEqual(hits, [])
 
 
 if __name__ == "__main__":
