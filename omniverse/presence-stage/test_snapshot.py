@@ -1,6 +1,7 @@
-"""AO2. System Python. This file does not import pxr."""
+"""AO2 and AO3. System Python. This file does not import pxr."""
 
 import json
+import math
 import socket
 import sys
 import tempfile
@@ -53,7 +54,21 @@ def usda_prim_paths(text):
     return paths
 
 
-def pstg(seq=1, values=None, hidden=False, sampled_ns=None, ttl_ms=8000, marks=None, cols=2, rows=2):
+def pstg(
+    seq=1,
+    values=None,
+    hidden=False,
+    sampled_ns=None,
+    ttl_ms=8000,
+    marks=None,
+    cols=2,
+    rows=2,
+    aim=None,
+    seat_uv=(0.5, 0.5),
+    talking=False,
+    gesture_theta=0.0,
+    gesture_yaw=0.0,
+):
     if values is None:
         values = [1, 0, 0, 0]
     if sampled_ns is None:
@@ -79,30 +94,41 @@ def pstg(seq=1, values=None, hidden=False, sampled_ns=None, ttl_ms=8000, marks=N
             "values": [] if hidden else values,
         },
         "marks": [] if hidden else marks,
-        "seat": {"x": 850, "y": 430, "edge": 220, "u": 0.5, "v": 0.5},
-        "aim": None,
-        "talking": False,
-        "gestureTheta": 0.0,
-        "gestureYaw": 0.0,
+        "seat": {"x": 850, "y": 430, "edge": 220, "u": seat_uv[0], "v": seat_uv[1]},
+        "aim": aim,
+        "talking": talking,
+        "gestureTheta": gesture_theta,
+        "gestureYaw": gesture_yaw,
         "presenceId": None,
     }
     return json.dumps(body).encode()
 
 
-def pstf(clip=7):
+def pstf(clip=7, cues=None, duration=0.5, ended=False, origin=1, latency=0, fade=0.06):
+    if cues is None:
+        cues = [{"start": 0.0, "end": 0.5, "jaw": 0.85, "shape": "a"}]
     body = {
         "magic": "PSTF",
         "version": 1,
         "seq": 1,
         "clip": clip,
-        "ended": False,
-        "playheadOriginNs": 1,
-        "latencyNs": 0,
-        "durationS": 0.5,
-        "fadeS": 0.06,
-        "cues": [{"start": 0.0, "end": 0.5, "jaw": 0.85, "shape": "a"}],
+        "ended": ended,
+        "playheadOriginNs": origin,
+        "latencyNs": latency,
+        "durationS": duration,
+        "fadeS": fade,
+        "cues": cues,
     }
     return json.dumps(body).encode()
+
+
+def _dist(point):
+    return math.hypot(point[0], point[1])
+
+
+def _settle(box, stage, now, frames=240, dt=1.0 / 60.0):
+    for _ in range(frames):
+        snapshot.apply(box, stage, now_ns=now, dt=dt)
 
 
 class Burst:
@@ -405,6 +431,202 @@ class Ao2Plane(unittest.TestCase):
     def test_import_does_not_start_a_reader_or_load_pxr(self):
         self.assertNotIn("pxr", sys.modules)
         self.assertNotIn("stage-peer", [thread.name for thread in threading.enumerate()])
+
+
+ASPECT = 1080 / 1920
+FADE_CUES = (
+    {"start": 0.0, "end": 0.1, "jaw": 0.0, "shape": "X"},
+    {"start": 0.1, "end": 0.5, "jaw": 0.85, "shape": "D"},
+)
+
+
+def _face_at(t, cues, duration, ended=False, latency_s=0.0):
+    """Build a PSTF whose audio time is ``t`` when ``now_ns`` is ``T0``."""
+    return pstf(
+        cues=cues,
+        duration=duration,
+        ended=ended,
+        origin=T0,
+        latency=round(latency_s * 1_000_000_000),
+    )
+
+
+# Far enough past boot that a snapshot one ttl older still has a positive sampledNs.
+T0 = 20_000_000_000
+
+
+class Ao3Springs(unittest.TestCase):
+    def test_ao3_1_look_at_settles_on_the_aim_and_one_frame_is_short(self):
+        now = T0
+        aim = {"id": "a", "u": 0.0, "v": 0.0, "w": 0.2, "h": 0.2}
+        box = snapshot.Mailbox()
+        stage = snapshot.Plane()
+        box.offer(pstg(aim=aim, talking=False, sampled_ns=now))
+        target = snapshot.plane_point(0.1, 0.1, ASPECT)
+        self.assertEqual(snapshot.look_target(box.peek()[0]), target)
+        snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0)
+        moved = _dist(stage.look_at)
+        self.assertGreater(moved, 0.0)
+        self.assertLess(moved, _dist(target))
+        _settle(box, stage, now)
+        self.assertAlmostEqual(stage.look_at[0], target[0], places=6)
+        self.assertAlmostEqual(stage.look_at[1], target[1], places=6)
+        # Seat center stays the origin while the quiet aim is off to the corner.
+        self.assertEqual(stage.seat, (0.0, 0.0))
+        self.assertIs(stage.presence["presence:talking"], False)
+
+        full = snapshot.Mailbox()
+        full_stage = snapshot.Plane()
+        full.offer(
+            pstg(
+                aim={"id": "full", "u": 0.0, "v": 0.0, "w": 1.0, "h": 1.0},
+                sampled_ns=now,
+            )
+        )
+        _settle(full, full_stage, now)
+        self.assertEqual(full_stage.look_at, (0.0, 0.0))
+
+        quiet = snapshot.Mailbox()
+        quiet_stage = snapshot.Plane()
+        quiet.offer(pstg(aim=None, seat_uv=(0.5, 0.5), talking=False, sampled_ns=now))
+        _settle(quiet, quiet_stage, now)
+        self.assertEqual(quiet_stage.look_at, (0.0, 0.0))
+
+    def test_ao3_2_seat_settles_on_the_disc_center(self):
+        now = T0
+        box = snapshot.Mailbox()
+        stage = snapshot.Plane()
+        box.offer(pstg(seat_uv=(0.0, 0.0), sampled_ns=now))
+        target = snapshot.plane_point(0.0, 0.0, ASPECT)
+        self.assertEqual(snapshot.seat_target(box.peek()[0]), target)
+        self.assertEqual(target, (-0.5, 0.28125))
+        snapshot.apply(box, stage, now_ns=now, dt=1.0 / 60.0)
+        self.assertGreater(_dist(stage.seat), 0.0)
+        self.assertLess(_dist(stage.seat), _dist(target))
+        _settle(box, stage, now, frames=239)
+        self.assertAlmostEqual(stage.seat[0], target[0], places=6)
+        self.assertAlmostEqual(stage.seat[1], target[1], places=6)
+
+    def test_ao3_3_sample_jaw_matches_the_cue_curve(self):
+        face = json.loads(_face_at(0.0, list(FADE_CUES), duration=0.5))
+        self.assertEqual(snapshot.sample_jaw(face, 0.1), 0.0)
+        self.assertAlmostEqual(snapshot.sample_jaw(face, 0.13), 0.425, places=6)
+        self.assertAlmostEqual(snapshot.sample_jaw(face, 0.16), 0.85, places=6)
+
+        ended = json.loads(_face_at(0.13, list(FADE_CUES), duration=0.5, ended=True))
+        self.assertEqual(snapshot.sample_jaw(ended, 0.13), 0.0)
+
+        one = [{"start": 0.0, "end": 0.5, "jaw": 0.85, "shape": "D"}]
+        closed = json.loads(_face_at(0.5, one, duration=0.5, ended=False))
+        self.assertEqual(snapshot.sample_jaw(closed, 0.5), 0.0)
+        short = json.loads(_face_at(0.45, one, duration=0.4, ended=False))
+        self.assertAlmostEqual(snapshot.sample_jaw(short, 0.45), 0.85, places=6)
+        self.assertEqual(snapshot.sample_jaw(short, 0.5), 0.0)
+
+        # Latency shifts the audio clock. 0.16 s of monotonic time minus 0.03 s is t = 0.13.
+        stage = snapshot.Plane()
+        box = snapshot.Mailbox()
+        box.offer(pstg(talking=True, sampled_ns=T0))
+        box.offer(_face_at(0.13, list(FADE_CUES), duration=0.5, latency_s=0.03))
+        snapshot.apply(box, stage, now_ns=T0 + 160_000_000, dt=0)
+        self.assertAlmostEqual(stage.presence["presence:jawOpen"], 0.425, places=6)
+        self.assertIs(stage.presence["presence:talking"], True)
+        self.assertEqual(
+            set(stage.presence),
+            {"presence:talking", "presence:jawOpen", "presence:gestureTheta", "presence:gestureYaw"},
+        )
+
+        # The clip bound closes the jaw. Talking stays the fresh PSTG boolean.
+        quiet_gap = snapshot.Plane()
+        gap = snapshot.Mailbox()
+        gap.offer(pstg(talking=True, sampled_ns=T0))
+        gap.offer(_face_at(0.5, one, duration=0.5, ended=False))
+        snapshot.apply(gap, quiet_gap, now_ns=T0 + 500_000_000, dt=0)
+        self.assertEqual(quiet_gap.presence["presence:jawOpen"], 0.0)
+        self.assertIs(quiet_gap.presence["presence:talking"], True)
+
+        # ended stores talking false even while the PSTG still says talking.
+        stopped = snapshot.Plane()
+        stop = snapshot.Mailbox()
+        stop.offer(pstg(talking=True, sampled_ns=T0))
+        stop.offer(_face_at(0.13, list(FADE_CUES), duration=0.5, ended=True))
+        snapshot.apply(stop, stopped, now_ns=T0 + 160_000_000, dt=0)
+        self.assertEqual(stopped.presence["presence:jawOpen"], 0.0)
+        self.assertIs(stopped.presence["presence:talking"], False)
+
+        text = (HERE / "stage.usda").read_text()
+        self.assertIn("custom float presence:gestureTheta = 0", text)
+        self.assertIn("custom float presence:gestureYaw = 0", text)
+
+    def test_ao3_4_gesture_does_not_place_the_look_at(self):
+        now = T0
+        aim = {"id": "a", "u": 0.0, "v": 0.0, "w": 0.2, "h": 0.2}
+        plain = json.loads(pstg(aim=aim, gesture_theta=0.0, sampled_ns=now))
+        turned = json.loads(pstg(aim=aim, gesture_theta=1.57, gesture_yaw=-0.4, sampled_ns=now))
+        self.assertEqual(snapshot.look_target(plain), snapshot.look_target(turned))
+        self.assertEqual(snapshot.look_target(plain), snapshot.plane_point(0.1, 0.1, ASPECT))
+
+        left = snapshot.Plane()
+        right = snapshot.Plane()
+        left_box = snapshot.Mailbox()
+        right_box = snapshot.Mailbox()
+        left_box.offer(pstg(aim=aim, gesture_theta=0.0, sampled_ns=now))
+        right_box.offer(pstg(aim=aim, gesture_theta=1.57, gesture_yaw=-0.4, sampled_ns=now))
+        snapshot.apply(left_box, left, now_ns=now, dt=1.0 / 60.0)
+        snapshot.apply(right_box, right, now_ns=now, dt=1.0 / 60.0)
+        self.assertEqual(left.look_at, right.look_at)
+        self.assertEqual(right.presence["presence:gestureTheta"], 1.57)
+        self.assertEqual(right.presence["presence:gestureYaw"], -0.4)
+        self.assertIsNone(right_box.peek()[1])
+        self.assertEqual(right.presence["presence:jawOpen"], 0.0)
+
+    def test_ao3_5_disconnect_and_stale_clear_the_mouth(self):
+        now = T0
+        open_face = pstf(
+            cues=[{"start": 0.0, "end": 1.0, "jaw": 0.85, "shape": "D"}],
+            duration=1.0,
+            ended=False,
+            origin=now - 200_000_000,
+        )
+
+        stage = snapshot.Plane()
+        box = snapshot.Mailbox()
+        box.offer(pstg(talking=True, sampled_ns=now))
+        box.offer(open_face)
+        snapshot.apply(box, stage, now_ns=now, dt=0)
+        self.assertAlmostEqual(stage.presence["presence:jawOpen"], 0.85, places=6)
+        self.assertIs(stage.presence["presence:talking"], True)
+        box.mark_disconnected()
+        snapshot.apply(box, stage, now_ns=now, dt=0)
+        self.assertEqual(stage.presence["presence:jawOpen"], 0.0)
+        self.assertIs(stage.presence["presence:talking"], False)
+        self.assertFalse(box.peek()[1]["ended"])
+
+        stale = snapshot.Plane()
+        fresh = snapshot.Mailbox()
+        fresh.offer(pstg(talking=True, sampled_ns=now))
+        fresh.offer(open_face)
+        snapshot.apply(fresh, stale, now_ns=now, dt=0)
+        self.assertAlmostEqual(stale.presence["presence:jawOpen"], 0.85, places=6)
+        old = snapshot.Mailbox()
+        old.offer(pstg(talking=True, sampled_ns=now - 8000 * 1_000_000 - 1))
+        old.offer(open_face)
+        snapshot.apply(old, stale, now_ns=now, dt=0)
+        self.assertEqual(stale.presence["presence:jawOpen"], 0.0)
+        self.assertIs(stale.presence["presence:talking"], False)
+        self.assertFalse(old.peek()[1]["ended"])
+
+        hidden_stage = snapshot.Plane()
+        shown = snapshot.Mailbox()
+        shown.offer(pstg(talking=True, sampled_ns=now))
+        shown.offer(open_face)
+        snapshot.apply(shown, hidden_stage, now_ns=now, dt=0)
+        tomb = snapshot.Mailbox()
+        tomb.offer(pstg(hidden=True, talking=True, sampled_ns=now))
+        snapshot.apply(tomb, hidden_stage, now_ns=now, dt=0)
+        self.assertEqual(hidden_stage.presence["presence:jawOpen"], 0.0)
+        self.assertIs(hidden_stage.presence["presence:talking"], False)
+        self.assertIsNone(tomb.peek()[1])
 
 
 if __name__ == "__main__":

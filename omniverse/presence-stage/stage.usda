@@ -8,8 +8,11 @@
 # Screen is one unit wide and centered on the origin. Height is screenH/screenW.
 # The fixture aspect is 1080/1920 = 0.5625. Local +X is the viewer's right. Local +Y is up.
 # /World/Heat texel (col, row) is values[row * cols + col]. Row 0 is the top edge, v = 0.
-# Mark quads use the UV box. LookAtTarget and Seat stay at the plane center until AO3.
-# presence:talking and presence:jawOpen are inspectable copies. AO2 does not write them.
+# Mark quads use the UV box.
+# LookAtTarget springs to the aim-box center, or to the seat when aim is null.
+# Seat springs to the disc center. LOOK_OMEGA is 8.
+# presence:talking, presence:jawOpen, presence:gestureTheta, and presence:gestureYaw
+# are inspectable copies. gestureTheta does not rotate a joint.
 
 def Xform "World"
 {
@@ -77,5 +80,7 @@ def Xform "World"
     {
         custom bool presence:talking = false
         custom float presence:jawOpen = 0
+        custom float presence:gestureTheta = 0
+        custom float presence:gestureYaw = 0
     }
 }

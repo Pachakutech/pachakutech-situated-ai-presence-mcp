@@ -1,9 +1,10 @@
 """Presence stage peer.
 
 Reads ``PSTG`` and ``PSTF`` datagrams from ``stage.sock`` and draws one screen
-plane, one heat texture, and up to three mark quads. Importing this module
-does not import ``pxr`` and does not open a socket. Kit, when it is present,
-calls :func:`apply` once per tick inside one USD change block.
+plane, one heat texture, and up to three mark quads. The same tick springs
+``/World/LookAtTarget`` and ``/World/Seat``, and samples the jaw from ``PSTF``.
+Importing this module does not import ``pxr`` and does not open a socket. Kit,
+when it is present, calls :func:`apply` once per tick inside one USD change block.
 
 The heat is the grid from the present fence, published at most ten times a
 second, so it is already a frame or two behind the marks it was stamped with.
@@ -25,6 +26,9 @@ POLL_S = 0.2
 # Larger than a 192 by 108 heat grid encoded as JSON.
 RECV_BYTES = 1 << 20
 MARKS = 3
+# Natural frequency of the stage prims, rad/s. 4 / omega is about half a second.
+# The arm spring in the daemon stays at its own frequency.
+LOOK_OMEGA = 8.0
 
 # One line for the first datagram this process cannot use. Tests reset it.
 _skip_logged = False
@@ -42,6 +46,37 @@ def plane_point(u, v, aspect_h):
 def heat_index(cols, col, row):
     """Texel ``(col, row)`` in a row-major grid. Row 0 is the top, ``v = 0``."""
     return row * cols + col
+
+
+class LookSpring:
+    """Critically damped point. Look-at and seat each hold one.
+
+    A tick longer than a tenth of a second is cut, so one late frame cannot
+    leap the prim across the plane.
+    """
+
+    def __init__(self):
+        self.x = 0.0
+        self.y = 0.0
+        self.vx = 0.0
+        self.vy = 0.0
+
+    def reset(self):
+        self.x = 0.0
+        self.y = 0.0
+        self.vx = 0.0
+        self.vy = 0.0
+
+    def step(self, target_x, target_y, dt):
+        if dt > 0.1:
+            dt = 0.1
+        w = LOOK_OMEGA
+        ax = w * w * (target_x - self.x) - 2.0 * w * self.vx
+        ay = w * w * (target_y - self.y) - 2.0 * w * self.vy
+        self.vx += ax * dt
+        self.vy += ay * dt
+        self.x += self.vx * dt
+        self.y += self.vy * dt
 
 
 class HeatTexture:
@@ -87,6 +122,15 @@ class Plane:
         self.marks = [MarkQuad() for _ in range(MARKS)]
         self.look_at = (0.0, 0.0)
         self.seat = (0.0, 0.0)
+        self.look_spring = LookSpring()
+        self.seat_spring = LookSpring()
+        # Inspectable copies. Kit writes this same map onto the prim attributes.
+        self.presence = {
+            "presence:talking": False,
+            "presence:jawOpen": 0.0,
+            "presence:gestureTheta": 0.0,
+            "presence:gestureYaw": 0.0,
+        }
         self.heat_writes = 0
 
     def set_screen(self, width, height):
@@ -115,6 +159,9 @@ class Plane:
 
     def set_seat(self, x, y):
         self.seat = (x, y)
+
+    def set_presence(self, values):
+        self.presence.update(values)
 
 
 PLANE = Plane()
@@ -264,20 +311,152 @@ def mark_corners(mark, aspect_h):
     )
 
 
+def look_target(pstg):
+    """Aim-box center, or the seat UV when ``aim`` is null.
+
+    ``gestureTheta`` is not part of this point. A quiet highlight still aims here.
+    """
+    aspect = pstg["screenH"] / pstg["screenW"]
+    aim = pstg.get("aim")
+    if isinstance(aim, dict) and all(_number(aim.get(key)) is not None for key in ("u", "v", "w", "h")):
+        return plane_point(
+            float(aim["u"]) + float(aim["w"]) / 2.0,
+            float(aim["v"]) + float(aim["h"]) / 2.0,
+            aspect,
+        )
+    seat = pstg["seat"]
+    return plane_point(float(seat["u"]), float(seat["v"]), aspect)
+
+
+def seat_target(pstg):
+    """Disc center on the plane. The peer does not search the heat for a cold cell."""
+    aspect = pstg["screenH"] / pstg["screenW"]
+    seat = pstg["seat"]
+    return plane_point(float(seat["u"]), float(seat["v"]), aspect)
+
+
+def jaw_time(pstf, now_ns):
+    """Seconds on the host monotonic clock, minus the published audio latency.
+
+    ``time.monotonic_ns`` on CPython for Linux is ``CLOCK_MONOTONIC``.
+    """
+    origin = pstf.get("playheadOriginNs")
+    latency = pstf.get("latencyNs", 0)
+    if type(origin) is not int or type(latency) is not int:
+        return None
+    return (now_ns - origin) / 1e9 - latency / 1e9
+
+
+def sample_jaw(pstf, t):
+    """Jaw at audio time ``t``, matching ``FaceAnim::sample``.
+
+    The cue with the greatest ``start <= t`` fades in from the previous cue's
+    jaw. The fade sits at the opening of that cue, ``fadeS`` capped at half
+    the cue's length, with smoothstep ``k * k * (3 - 2 * k)``. Jaw is 0 before
+    the clip, when ``ended`` is true, and once ``t`` reaches
+    ``max(durationS, the last cue's end)``.
+    """
+    if not isinstance(pstf, dict) or pstf.get("ended") is True:
+        return 0.0
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t < 0.0:
+        return 0.0
+    cues = pstf.get("cues")
+    if not isinstance(cues, list):
+        cues = []
+    duration = pstf.get("durationS", 0.0)
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(duration):
+        duration = 0.0
+    last_end = 0.0
+    if cues and isinstance(cues[-1], dict):
+        end = cues[-1].get("end")
+        if not isinstance(end, bool) and isinstance(end, (int, float)) and math.isfinite(end):
+            last_end = float(end)
+    if t >= max(float(duration), last_end):
+        return 0.0
+    chosen = None
+    chosen_start = None
+    for index, cue in enumerate(cues):
+        if not isinstance(cue, dict):
+            continue
+        start = cue.get("start")
+        if isinstance(start, bool) or not isinstance(start, (int, float)) or not math.isfinite(start):
+            continue
+        start = float(start)
+        if start <= t and (chosen_start is None or start >= chosen_start):
+            chosen = index
+            chosen_start = start
+    if chosen is None:
+        return 0.0
+    current = _cue_jaw(cues[chosen])
+    previous = _cue_jaw(cues[chosen - 1]) if chosen > 0 else 0.0
+    end = cues[chosen].get("end", chosen_start)
+    if isinstance(end, bool) or not isinstance(end, (int, float)) or not math.isfinite(end):
+        end = chosen_start
+    length = max(float(end) - chosen_start, 1e-3)
+    fade = pstf.get("fadeS", 0.06)
+    if isinstance(fade, bool) or not isinstance(fade, (int, float)) or not math.isfinite(fade):
+        fade = 0.06
+    fade = min(float(fade), length * 0.5)
+    if fade <= 0.0:
+        blend = 1.0
+    else:
+        blend = (t - chosen_start) / fade
+        if blend < 0.0:
+            blend = 0.0
+        elif blend > 1.0:
+            blend = 1.0
+    blend = blend * blend * (3.0 - 2.0 * blend)
+    return previous + (current - previous) * blend
+
+
+def _cue_jaw(cue):
+    jaw = cue.get("jaw") if isinstance(cue, dict) else None
+    if isinstance(jaw, bool) or not isinstance(jaw, (int, float)) or not math.isfinite(jaw):
+        return 0.0
+    return float(jaw)
+
+
+def _frame_dt(dt):
+    """Tick length in seconds. A missing ``dt`` holds the springs where they are."""
+    if isinstance(dt, bool) or not isinstance(dt, (int, float)):
+        return 0.0
+    if not math.isfinite(dt) or dt <= 0.0:
+        return 0.0
+    return float(dt)
+
+
+def _reset_followers(stage):
+    look = getattr(stage, "look_spring", None)
+    seat = getattr(stage, "seat_spring", None)
+    if look is not None:
+        look.reset()
+    if seat is not None:
+        seat.reset()
+
+
+def _ensure_followers(stage):
+    if getattr(stage, "look_spring", None) is None:
+        stage.look_spring = LookSpring()
+    if getattr(stage, "seat_spring", None) is None:
+        stage.seat_spring = LookSpring()
+
+
 def clear_plane(stage):
     """Drop the heat, hide the three quads, and return both targets to the origin.
 
-    AO3 writes jaw 0 and talking false on this same clear. This ticket does not.
+    Jaw goes to 0 and talking goes false on this same clear.
     """
     stage.clear_heat()
     for index in range(MARKS):
         stage.hide_mark(index)
+    _reset_followers(stage)
     stage.set_look_at(0.0, 0.0)
     stage.set_seat(0.0, 0.0)
+    stage.set_presence({"presence:talking": False, "presence:jawOpen": 0.0})
 
 
 def _paint(stage, pstg):
-    """Draw one visible grid. The look-at, the seat, the jaw, and talking stay put."""
+    """Draw one visible grid. Springs and the mouth are applied after this."""
     aspect = pstg["screenH"] / pstg["screenW"]
     stage.set_screen(1.0, aspect)
     heat = pstg["heat"]
@@ -290,16 +469,51 @@ def _paint(stage, pstg):
             stage.hide_mark(index)
 
 
-def apply(mailbox, stage=None, now_ns=None):
-    """Paint the newest snapshot. This function does no socket I/O.
+def _follow(stage, pstg, dt):
+    step = _frame_dt(dt)
+    if step == 0.0:
+        return
+    _ensure_followers(stage)
+    look = look_target(pstg)
+    seat = seat_target(pstg)
+    stage.look_spring.step(look[0], look[1], step)
+    stage.seat_spring.step(seat[0], seat[1], step)
+    stage.set_look_at(stage.look_spring.x, stage.look_spring.y)
+    stage.set_seat(stage.seat_spring.x, stage.seat_spring.y)
+
+
+def _write_presence(stage, pstg, pstf, now_ns):
+    """Inspectable copies. Gesture is stored and not applied to a joint."""
+    values = {}
+    theta = _number(pstg.get("gestureTheta"))
+    yaw = _number(pstg.get("gestureYaw"))
+    if theta is not None:
+        values["presence:gestureTheta"] = float(theta)
+    if yaw is not None:
+        values["presence:gestureYaw"] = float(yaw)
+    if isinstance(pstf, dict) and pstf.get("ended") is True:
+        values["presence:talking"] = False
+        values["presence:jawOpen"] = 0.0
+    else:
+        values["presence:talking"] = pstg.get("talking") is True
+        if isinstance(pstf, dict):
+            values["presence:jawOpen"] = float(sample_jaw(pstf, jaw_time(pstf, now_ns)))
+        else:
+            values["presence:jawOpen"] = 0.0
+    stage.set_presence(values)
+
+
+def apply(mailbox, stage=None, now_ns=None, dt=None):
+    """Paint the newest snapshot and integrate one tick. This function does no socket I/O.
 
     ``stage`` defaults to the module stand-in. The Kit tick passes a
-    :class:`PxrPlane`. ``now_ns`` defaults to ``time.monotonic_ns()``.
+    :class:`PxrPlane` and the update ``dt``. ``now_ns`` defaults to
+    ``time.monotonic_ns()``. A missing ``dt`` does not step the springs.
     """
     stage = PLANE if stage is None else stage
     if now_ns is None:
         now_ns = time.monotonic_ns()
-    pstg, _pstf, disconnected = mailbox.peek()
+    pstg, pstf, disconnected = mailbox.peek()
     if disconnected:
         clear_plane(stage)
         return
@@ -309,6 +523,8 @@ def apply(mailbox, stage=None, now_ns=None):
         clear_plane(stage)
         return
     _paint(stage, pstg)
+    _follow(stage, pstg, dt)
+    _write_presence(stage, pstg, pstf, now_ns)
 
 
 def stage_socket_path(env=None):
@@ -409,12 +625,28 @@ def start_reader(mailbox, env=None):
     return mailbox
 
 
-def kit_tick(mailbox, plane):
+def kit_dt(event):
+    """Frame delta, in seconds, from a Kit update event."""
+    if event is None:
+        return 1.0 / 60.0
+    payload = getattr(event, "payload", None)
+    if payload is None:
+        return 1.0 / 60.0
+    try:
+        dt = float(payload["dt"])
+    except (KeyError, TypeError, ValueError):
+        return 1.0 / 60.0
+    if not math.isfinite(dt) or dt < 0.0:
+        return 0.0
+    return dt
+
+
+def kit_tick(mailbox, plane, event=None):
     """One Kit update. ``apply`` runs inside one USD change block."""
     from pxr import Sdf
 
     with Sdf.ChangeBlock():
-        apply(mailbox, plane)
+        apply(mailbox, plane, dt=kit_dt(event))
 
 
 def install(env=None):
@@ -433,7 +665,7 @@ def install(env=None):
     plane = PxrPlane(usd_stage)
     stream = omni.kit.app.get_app().get_update_event_stream()
     mailbox.kit_subscription = stream.create_subscription_to_pop(
-        lambda _event: kit_tick(mailbox, plane),
+        lambda event: kit_tick(mailbox, plane, event),
         name="presence-stage",
     )
     return mailbox
@@ -449,6 +681,8 @@ class PxrPlane:
     def __init__(self, usd_stage):
         self.stage = usd_stage
         self._missing = set()
+        self.look_spring = LookSpring()
+        self.seat_spring = LookSpring()
 
     def _prim(self, path):
         prim = self.stage.GetPrimAtPath(path)
@@ -509,6 +743,16 @@ class PxrPlane:
     def set_seat(self, x, y):
         self._set_xy("/World/Seat", x, y)
 
+    def set_presence(self, values):
+        prim = self._prim("/World/Presence")
+        if prim is None:
+            return
+        for name, value in values.items():
+            if name == "presence:talking":
+                _set_bool(prim, name, value)
+            else:
+                _set_float(prim, name, value)
+
     def _set_xy(self, path, x, y):
         prim = self._prim(path)
         if prim is None:
@@ -546,6 +790,24 @@ def _set_int(prim, name, value):
     if not attr or not attr.IsValid():
         attr = prim.CreateAttribute(name, Sdf.ValueTypeNames.Int, custom=True)
     attr.Set(int(value))
+
+
+def _set_float(prim, name, value):
+    from pxr import Sdf
+
+    attr = prim.GetAttribute(name)
+    if not attr or not attr.IsValid():
+        attr = prim.CreateAttribute(name, Sdf.ValueTypeNames.Float, custom=True)
+    attr.Set(float(value))
+
+
+def _set_bool(prim, name, value):
+    from pxr import Sdf
+
+    attr = prim.GetAttribute(name)
+    if not attr or not attr.IsValid():
+        attr = prim.CreateAttribute(name, Sdf.ValueTypeNames.Bool, custom=True)
+    attr.Set(bool(value))
 
 
 def _set_visibility(prim, visible):
