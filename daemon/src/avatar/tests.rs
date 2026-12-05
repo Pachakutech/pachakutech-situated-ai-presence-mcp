@@ -467,3 +467,158 @@ fn walk_to_turns_and_moves() {
     let d = (a.root.pos[0] + 1.0).hypot(a.root.pos[2] + 1.0);
     assert!(d < 0.1, "did not arrive: {d}");
 }
+
+fn json_value(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap()
+}
+
+/// AO4.1. An absent key is Legacy. The two named backends parse. Anything else is an error.
+#[test]
+fn ao4_1_backend_key() {
+    assert_eq!(manifest_backend(&json_value("{}")).unwrap(), Backend::Legacy);
+    assert_eq!(manifest_backend(&json_value(r#"{"asset":"x"}"#)).unwrap(), Backend::Legacy);
+    assert_eq!(manifest_backend(&json_value(r#"{"backend":"local_gaussian"}"#)).unwrap(), Backend::LocalGaussian);
+    assert_eq!(manifest_backend(&json_value(r#"{"backend":"ace_omniverse"}"#)).unwrap(), Backend::Ace);
+    assert_eq!(manifest_backend(&json_value(r#"{"backend":"custom"}"#)).unwrap_err(), "manifest backend custom");
+    assert_eq!(manifest_backend(&json_value(r#"{"backend":""}"#)).unwrap_err(), "manifest backend ");
+    assert!(manifest_backend(&json_value(r#"{"backend":1}"#)).unwrap_err().starts_with("manifest backend "));
+}
+
+/// AO4.2. The shipping file has no backend key, still loads, and the startup
+/// line still reports the splat count, the joint count, and the jaw name.
+#[test]
+fn ao4_2_legacy_manifest_still_loads() {
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest()).unwrap()).unwrap();
+    assert!(raw.get("backend").is_none(), "shipping manifest gained a backend key");
+    assert_eq!(manifest_backend(&raw).unwrap(), Backend::Legacy);
+    let a = AvatarActor::load(&manifest()).unwrap();
+    assert!(a.splat_count() > 0);
+    assert!(!a.rig.names.is_empty());
+    let jaw = &a.rig.names[a.jaw_joint.expect("jaw joint")];
+    assert_eq!(jaw, "jaw");
+    let main = include_str!("../main.rs");
+    assert!(main.contains("[avatar] {} splats | {} joints | jaw {} |"));
+    assert!(main.contains("is an ace stage bundle; loading the desktop manifest"));
+    assert!(main.contains("jaw_joint is not a joint"));
+    assert!(main.contains("spawnPresence will report avatar:false"));
+}
+
+/// AO4.3. The checker takes a clip-name list, so the missing `Point` case
+/// needs no second GLB. The shipping asset is not that fixture.
+#[test]
+fn ao4_3_local_gaussian_clips() {
+    assert_eq!(
+        local_gaussian_clips(["Breathe"]).unwrap_err(),
+        "manifest clips need Breathe and Point"
+    );
+    assert_eq!(
+        local_gaussian_clips(["Point"]).unwrap_err(),
+        "manifest clips need Breathe and Point"
+    );
+    assert_eq!(
+        local_gaussian_clips(std::iter::empty::<&str>()).unwrap_err(),
+        "manifest clips need Breathe and Point"
+    );
+    assert!(local_gaussian_clips(["idle", "Breathe", "Point"]).is_ok());
+    let raw = std::fs::read_to_string(manifest()).unwrap();
+    assert!(!raw.contains("\"backend\""));
+    let a = AvatarActor::load(&manifest()).unwrap();
+    let names: Vec<&str> = a.rig.clips.iter().map(|c| c.name.as_str()).collect();
+    assert!(local_gaussian_clips(names).is_ok(), "shipping rig is the missing-clip fixture");
+}
+
+/// A `local_gaussian` copy of the shipping rig, with absolute asset paths,
+/// still loads. The file under assets/ is left without a backend key.
+#[test]
+fn ao4_local_gaussian_shipping_rig_loads() {
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest()).unwrap()).unwrap();
+    v["backend"] = serde_json::Value::String("local_gaussian".into());
+    v["asset"] = serde_json::Value::String(assets.join("humanoid_proxy_rigged.glb").to_string_lossy().into_owned());
+    v["splatbind"] = serde_json::Value::String(assets.join("humanoid_proxy_rigged.splatbind").to_string_lossy().into_owned());
+    let path = std::env::temp_dir().join(format!("ao4-lg-{}-{}.json", std::process::id(), "ship"));
+    std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+    let loaded = AvatarActor::load(&path);
+    let _ = std::fs::remove_file(&path);
+    let a = loaded.expect("local_gaussian on the shipping rig");
+    assert!(a.jaw_joint.is_some());
+    assert!(a.rig.clip("Breathe").is_some());
+    assert!(a.rig.clip("Point").is_some());
+}
+
+/// An ACE object never reaches the GLB. An unknown backend fails the same way.
+/// A Legacy object with no asset still fails on `manifest.asset`.
+#[test]
+fn ao4_ace_manifest_is_not_a_skinned_body() {
+    let path = std::env::temp_dir().join(format!("ao4-ace-{}-{}.json", std::process::id(), "body"));
+    let err_of = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        match AvatarActor::load(&path) {
+            Ok(_) => panic!("load succeeded for {}", String::from_utf8_lossy(bytes)),
+            Err(e) => e,
+        }
+    };
+    let ace = err_of(br#"{"backend":"ace_omniverse","asset":"missing.glb"}"#);
+    let custom = err_of(br#"{"backend":"custom","asset":"missing.glb"}"#);
+    let legacy = err_of(b"{}");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(ace, "ace stage bundle");
+    assert_eq!(custom, "manifest backend custom");
+    assert!(legacy.contains("manifest.asset"), "{legacy}");
+}
+
+/// AO4.4. spawnPresence's fields stay the five it has. index.ts registers no new tool.
+#[test]
+fn ao4_4_spawn_presence_fields() {
+    let protocol = include_str!("../protocol.rs");
+    let start = protocol.find("    #[serde(rename = \"spawnPresence\")]\n    SpawnPresence {").expect("SpawnPresence");
+    let rest = &protocol[start..];
+    let end = rest.find("\n    },\n").expect("end of SpawnPresence");
+    assert_eq!(
+        &rest[..end],
+        "    #[serde(rename = \"spawnPresence\")]\n    SpawnPresence {\n        #[serde(rename = \"proposalId\")]\n        proposal_id: String,\n        #[serde(rename = \"presenceId\")]\n        presence_id: String,\n        #[serde(rename = \"sourceContext\")]\n        source_context: String,\n        #[serde(rename = \"styleHint\")]\n        style_hint: Option<String>,\n        #[serde(rename = \"artifactId\")]\n        artifact_id: Option<String>,"
+    );
+    assert!(!protocol.contains("avatarBundle"));
+    let index = include_str!("../../../src/index.ts");
+    let mut names = Vec::new();
+    let mut rest = index;
+    while let Some(at) = rest.find("server.registerTool(") {
+        rest = &rest[at + "server.registerTool(".len()..];
+        let trimmed = rest.trim_start();
+        let Some(body) = trimmed.strip_prefix('"') else { continue };
+        let name = body.split('"').next().unwrap();
+        names.push(name);
+        rest = body;
+    }
+    assert_eq!(
+        names,
+        [
+            "manifestHighlight",
+            "spawnPresence",
+            "addArtifact",
+            "retireArtifact",
+            "animatePresence",
+            "locateScreenRegion",
+            "highlightAndSpeak",
+            "manifestHighlightFromQuery",
+            "listPhraseFlags",
+            "createPresenceTask",
+            "cancelPresenceTask",
+            "queryPresenceTask",
+            "queryProject",
+            "createProject",
+            "addSources",
+            "startProjectTour",
+            "exportProject",
+            "showCitations",
+            "retirePresence",
+        ]
+    );
+    assert!(!index.contains("setAvatar"));
+    assert!(!index.contains("listAvailableAvatars"));
+    assert!(!index.contains("retireAvatar"));
+    assert!(!index.contains("avatarBundle"));
+    let spawn = index.split("\"spawnPresence\"").nth(1).unwrap();
+    let spawn = spawn.split("server.registerTool(").next().unwrap();
+    assert!(spawn.contains("async ({ sourceContext, styleHint, artifactId })"));
+}

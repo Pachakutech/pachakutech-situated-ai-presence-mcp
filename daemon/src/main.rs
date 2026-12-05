@@ -49,12 +49,28 @@ fn avatar_autoload() -> bool {
     matches!(std::env::var("PRESENCE_AVATAR_AUTOLOAD").as_deref(), Ok("1") | Ok("true") | Ok("yes"))
 }
 
+/// The manifest this process skins. The environment is read once, here,
+/// before `AvatarActor::load`. A live presence keeps that body.
 fn avatar_manifest() -> PathBuf {
-    if let Ok(over) = std::env::var("PRESENCE_AVATAR_MANIFEST") {
-        if !over.is_empty() {
-            return PathBuf::from(over);
-        }
+    let over = std::env::var("PRESENCE_AVATAR_MANIFEST").ok().filter(|s| !s.is_empty());
+    resolve_avatar_manifest(over.as_deref())
+}
+
+/// `PRESENCE_AVATAR_MANIFEST` naming an ACE bundle is not the skinned body.
+/// Log once and use the path this function would have chosen with the
+/// variable unset. A `Legacy` or `local_gaussian` override is that file.
+fn resolve_avatar_manifest(override_path: Option<&str>) -> PathBuf {
+    let desktop = desktop_manifest();
+    let Some(over) = override_path else { return desktop };
+    let path = PathBuf::from(over);
+    if manifest_path_is_ace(&path) {
+        eprintln!("[avatar] {} is an ace stage bundle; loading the desktop manifest", path.display());
+        return desktop;
     }
+    path
+}
+
+fn desktop_manifest() -> PathBuf {
     // Absolute path baked in at build time. On the machine that compiled this
     // binary it is the checkout's assets/, so an export is what the next start
     // loads. An install on another machine does not have that path.
@@ -71,6 +87,15 @@ fn avatar_manifest() -> PathBuf {
         PathBuf::from("../assets/avatar_manifest.json"),
     ];
     candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from("assets/avatar_manifest.json"))
+}
+
+/// True only when the file parses and its backend is `ace_omniverse`.
+/// A missing file, bad JSON, or any other backend stays on that path so
+/// `AvatarActor::load` reports the failure.
+fn manifest_path_is_ace(path: &std::path::Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    matches!(avatar::manifest_backend(&value), Ok(avatar::Backend::Ace))
 }
 
 /// `CLOCK_MONOTONIC` nanoseconds. `sampledNs` and `playheadOriginNs` both come from here.
@@ -254,5 +279,45 @@ fn main() {
     if let Err(e) = result {
         eprintln!("[overlay] {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod ao4_manifest {
+    use super::{desktop_manifest, resolve_avatar_manifest};
+
+    fn write(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("ao4-resolve-{}-{name}.json", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn ao4_unset_override_is_the_desktop_manifest() {
+        assert_eq!(resolve_avatar_manifest(None), desktop_manifest());
+    }
+
+    #[test]
+    fn ao4_ace_override_uses_the_desktop_manifest() {
+        let ace = write("ace", br#"{"backend":"ace_omniverse"}"#);
+        let got = resolve_avatar_manifest(Some(ace.to_str().unwrap()));
+        let _ = std::fs::remove_file(&ace);
+        assert_eq!(got, desktop_manifest());
+        assert_ne!(got, ace);
+    }
+
+    #[test]
+    fn ao4_other_override_stays_on_that_file() {
+        let legacy = write("legacy", br#"{"asset":"x"}"#);
+        let gaussian = write("gaussian", br#"{"backend":"local_gaussian"}"#);
+        let custom = write("custom", br#"{"backend":"custom"}"#);
+        let missing = std::env::temp_dir().join(format!("ao4-resolve-{}-missing.json", std::process::id()));
+        assert_eq!(resolve_avatar_manifest(Some(legacy.to_str().unwrap())), legacy);
+        assert_eq!(resolve_avatar_manifest(Some(gaussian.to_str().unwrap())), gaussian);
+        assert_eq!(resolve_avatar_manifest(Some(custom.to_str().unwrap())), custom);
+        assert_eq!(resolve_avatar_manifest(Some(missing.to_str().unwrap())), missing);
+        let _ = std::fs::remove_file(&legacy);
+        let _ = std::fs::remove_file(&gaussian);
+        let _ = std::fs::remove_file(&custom);
     }
 }

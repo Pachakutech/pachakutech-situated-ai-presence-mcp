@@ -123,13 +123,56 @@ fn body_camera_dq() -> DualQuatGpu {
     }
 }
 
+/// Which body a manifest names. An absent `backend` key is `Legacy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Backend {
+    Legacy,
+    LocalGaussian,
+    Ace,
+}
+
+/// `backend` on a manifest object. An absent key is today's Gaussian.
+/// `"local_gaussian"` opts into the clip-name check. `"ace_omniverse"` is a
+/// stage bundle, not a skinned body. Any other string is an error.
+pub(crate) fn manifest_backend(value: &serde_json::Value) -> Result<Backend, String> {
+    let Some(field) = value.get("backend") else {
+        return Ok(Backend::Legacy);
+    };
+    let Some(name) = field.as_str() else {
+        return Err(format!("manifest backend {field}"));
+    };
+    match name {
+        "local_gaussian" => Ok(Backend::LocalGaussian),
+        "ace_omniverse" => Ok(Backend::Ace),
+        other => Err(format!("manifest backend {other}")),
+    }
+}
+
+/// `LocalGaussian` needs both clip names. `Legacy` does not call this.
+fn local_gaussian_clips<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut breathe = false;
+    let mut point = false;
+    for name in names {
+        if name == "Breathe" { breathe = true; }
+        if name == "Point" { point = true; }
+    }
+    if breathe && point { Ok(()) } else { Err("manifest clips need Breathe and Point".into()) }
+}
+
 impl AvatarActor {
     /// Load from the manifest (assets/avatar_manifest.json). Fails hard on any
     /// fingerprint mismatch; never renders a binding against the wrong mesh.
+    /// `ace_omniverse` is a stage bundle and is not a body. `local_gaussian`
+    /// also requires clips named `Breathe` and `Point`.
     pub fn load(manifest_path: &Path) -> Result<AvatarActor, String> {
         let dir = manifest_path.parent().unwrap_or(Path::new("."));
         let man: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path).map_err(|e| format!("manifest: {e}"))?)
             .map_err(|e| format!("manifest json: {e}"))?;
+        let backend = manifest_backend(&man)?;
+        // The peer opens an ACE bundle. This loader never skins one.
+        if backend == Backend::Ace {
+            return Err("ace stage bundle".into());
+        }
         let glb = glb::Glb::load(&dir.join(man["asset"].as_str().ok_or("manifest.asset")?))?;
         let mesh = ProxyMesh::from_glb(&glb)?;
         let rig = Rig::from_glb(&glb)?;
@@ -146,6 +189,9 @@ impl AvatarActor {
                 point_joints.len(),
                 aim::ARM_JOINTS.len()
             );
+        }
+        if backend == Backend::LocalGaussian {
+            local_gaussian_clips(rig.clips.iter().map(|c| c.name.as_str()))?;
         }
         let mut a = AvatarActor {
             jaw_joint: man["jaw_joint"].as_str().and_then(|n| rig.joint(n)),
