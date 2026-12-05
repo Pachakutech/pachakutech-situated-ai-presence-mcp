@@ -225,6 +225,11 @@ impl SocketServer {
         self.registry.lock().expect("registry mutex poisoned").visible_aim_ids(Instant::now())
     }
 
+    /// Aim mark id and box for the presence that owns the body, while that mark is showing.
+    pub fn visible_aim_target(&self, presence_id: &str) -> Option<(String, crate::highlight::UvBox)> {
+        self.registry.lock().expect("registry mutex poisoned").visible_aim_target(presence_id, Instant::now())
+    }
+
     /// Drop a mark that was held for the utterance. The box stays for the next aim.
     pub fn conceal_speech_interest(&self, id: &str) {
         self.registry.lock().expect("registry mutex poisoned").conceal_speech_interest(id, Instant::now());

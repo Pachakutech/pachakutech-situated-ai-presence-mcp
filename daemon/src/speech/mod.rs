@@ -88,7 +88,20 @@ struct Playing {
     index: usize,
     face: faceanim::FaceAnim,
     start: Instant,
+    /// `CLOCK_MONOTONIC` captured beside `start`.
+    origin_ns: u64,
     child: Option<Child>,
+}
+
+/// One mouth event waiting for the overlay to move it onto the stage slot.
+#[derive(Clone, Debug)]
+pub struct StageFace {
+    pub clip: u64,
+    pub ended: bool,
+    pub playhead_origin_ns: u64,
+    pub latency_ns: u64,
+    pub duration_s: f32,
+    pub cues: Vec<faceanim::Cue>,
 }
 
 /// One utterance broken into sentence clips.
@@ -182,6 +195,10 @@ pub struct Speaker {
     next_id: u64,
     playing: Option<Playing>,
     course: Option<Course>,
+    /// Counts `start_playback`. The stage line calls this `clip`.
+    clip_n: u64,
+    /// A start, or an end from `end_clip` (including `clip_finished`). A newer one replaces it.
+    face_pending: Option<StageFace>,
     board: SpeechBoard,
     finished_pending: bool,
     warned_no_visemes: bool,
@@ -206,7 +223,7 @@ impl Speaker {
             cfg: Arc::new(cfg),
             piper_tx: None, piper_rx: None, mouth_tx: None, mouth_rx: None,
             latest: Arc::new(AtomicU64::new(0)), next_id: 1,
-            playing: None, course: None, board: SpeechBoard::new(), finished_pending: false,
+            playing: None, course: None, clip_n: 0, face_pending: None, board: SpeechBoard::new(), finished_pending: false,
             warned_no_visemes: false, last_error: None,
         }
     }
@@ -259,8 +276,50 @@ impl Speaker {
     fn end_clip(&mut self, utterance_done: bool) {
         if let Some(mut p) = self.playing.take() {
             if let Some(c) = p.child.as_mut() { let _ = c.kill(); let _ = c.wait(); }
+            // `clip_finished` and an interrupt both come through here. A newer clip replaces this.
+            self.face_pending = Some(StageFace {
+                clip: self.clip_n,
+                ended: true,
+                playhead_origin_ns: p.origin_ns,
+                latency_ns: latency_ns(self.cfg.latency),
+                duration_s: 0.0,
+                cues: Vec::new(),
+            });
         }
         if utterance_done { self.finished_pending = true; }
+    }
+
+    /// `true` while a clip is playing, or a course has started and not finished.
+    pub fn stage_talking(&self) -> bool {
+        if self.playing.is_some() {
+            return true;
+        }
+        matches!(&self.course, Some(c) if c.started && !c.done)
+    }
+
+    /// The overlay takes this once per avatar tick. `None` when nothing new happened.
+    pub fn take_stage_face(&mut self) -> Option<StageFace> {
+        self.face_pending.take()
+    }
+
+    /// `Playing.start` and the monotonic stamp captured beside it.
+    pub fn stage_playhead(&self) -> Option<(Instant, u64)> {
+        self.playing.as_ref().map(|p| (p.start, p.origin_ns))
+    }
+
+    fn begin_playing(&mut self, index: usize, face: faceanim::FaceAnim, child: Option<Child>) {
+        let start = Instant::now();
+        let origin_ns = crate::monotonic_ns();
+        self.clip_n = self.clip_n.saturating_add(1);
+        self.face_pending = Some(StageFace {
+            clip: self.clip_n,
+            ended: false,
+            playhead_origin_ns: origin_ns,
+            latency_ns: latency_ns(self.cfg.latency),
+            duration_s: face.duration,
+            cues: face.cues.clone(),
+        });
+        self.playing = Some(Playing { index, face, start, origin_ns, child });
     }
 
     fn publish(&mut self) {
@@ -388,7 +447,7 @@ impl Speaker {
             course.started = true;
             course.last_index = Some(index);
         }
-        self.playing = Some(Playing { index, face: bundle.face, start: Instant::now(), child });
+        self.begin_playing(index, bundle.face, child);
     }
 
     fn report(&mut self, e: String) {
@@ -530,6 +589,22 @@ impl Speaker {
         }
         SpeechPoll::Idle
     }
+
+    /// Record a clip the way `start_playback` does, without starting a player.
+    #[cfg(test)]
+    pub fn arm_stage_clip(&mut self, face: faceanim::FaceAnim) {
+        self.begin_playing(0, face, None);
+    }
+
+    /// The same end `clip_finished` uses.
+    #[cfg(test)]
+    pub fn finish_stage_clip(&mut self) {
+        self.end_clip(false);
+    }
+}
+
+fn latency_ns(latency: Duration) -> u64 {
+    u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl Drop for Speaker {

@@ -82,6 +82,8 @@ pub struct AvatarActor {
     yaw_aim: aim::AimSpring,
     /// Restarts when speech or the mark changes. The springs do not.
     gesture: aim::GestureClock,
+    /// `(commanded, yaw_cmd)` from the last `steer`, before the springs.
+    gesture_cmd: (f32, f32),
     /// `Point` arm joints copied onto the breath. Empty when those names are absent.
     point_joints: Vec<usize>,
     time: f32,
@@ -162,6 +164,7 @@ impl AvatarActor {
             aim: aim::AimSpring::default(),
             yaw_aim: aim::AimSpring::default(),
             gesture: aim::GestureClock::default(),
+            gesture_cmd: (0.0, 0.0),
             point_joints,
             posed_verts: vec![], posed: vec![], stats: DeformStats::default(),
             skin_world: Vec::new(), skin_mats: Vec::new(), gpu_scratch: Vec::new(),
@@ -374,6 +377,12 @@ impl AvatarActor {
         self.aim.step(commanded, dt);
         self.yaw_aim.step(yaw_cmd, dt);
         self.root.yaw = self.yaw_aim.theta;
+        self.gesture_cmd = (commanded, yaw_cmd);
+    }
+
+    /// The command `steer` stored, before the springs. Demo sway reports rest.
+    pub fn stage_gesture(&self) -> (f32, f32) {
+        if self.demo_motion { (0.0, 0.0) } else { self.gesture_cmd }
     }
 
     /// Breath, with `Point`'s arms at the current aim. Theta 0 is the low pose,

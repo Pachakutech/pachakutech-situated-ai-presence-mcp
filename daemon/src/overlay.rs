@@ -3032,6 +3032,84 @@ fn take_webcam_msg(avatar: &mut Option<AvatarActor>, gpu: &mut OverlayGpu, vk: &
     }
 }
 
+/// The last observation the stage published. A hide edge repeats its screen and seat.
+struct StageSeen {
+    cols: u32,
+    rows: u32,
+    cell_px: u32,
+    screen_w: u32,
+    screen_h: u32,
+    seat_x: i32,
+    seat_y: i32,
+    edge: i32,
+    talking: bool,
+    gesture_theta: f32,
+    gesture_yaw: f32,
+    presence_id: Option<String>,
+    live: bool,
+}
+
+impl StageSeen {
+    fn empty() -> Self {
+        Self {
+            cols: 0,
+            rows: 0,
+            cell_px: 0,
+            screen_w: 1,
+            screen_h: 1,
+            seat_x: 0,
+            seat_y: 0,
+            edge: 0,
+            talking: false,
+            gesture_theta: 0.0,
+            gesture_yaw: 0.0,
+            presence_id: None,
+            live: false,
+        }
+    }
+}
+
+/// Store one observation. The stage thread encodes and sends after it releases the slot.
+/// A shut gate does not copy `heat`. `Off` leaves both slots empty and binds nothing.
+pub fn publish_stage(stage: &crate::stage::StageHub, sample: &crate::stage::StageSample<'_>) {
+    if !stage.is_on() {
+        return;
+    }
+    match sample.kind {
+        crate::stage::SampleKind::Quiet => {}
+        crate::stage::SampleKind::Hide => stage.store_hidden(sample),
+        crate::stage::SampleKind::Visible => {
+            if !stage.due(crate::monotonic_ns()) {
+                return;
+            }
+            let values = sample.heat.to_vec();
+            stage.store_visible(sample, values);
+        }
+    }
+}
+
+fn hide_sample(seen: &StageSeen) -> crate::stage::StageSample<'static> {
+    crate::stage::StageSample {
+        kind: crate::stage::SampleKind::Hide,
+        sampled_ns: crate::monotonic_ns(),
+        screen_w: seen.screen_w,
+        screen_h: seen.screen_h,
+        cols: seen.cols,
+        rows: seen.rows,
+        cell_px: seen.cell_px,
+        heat: &[],
+        seat_x: seen.seat_x,
+        seat_y: seen.seat_y,
+        seat_edge: seen.edge,
+        marks: Vec::new(),
+        aim: None,
+        talking: seen.talking,
+        gesture_theta: seen.gesture_theta,
+        gesture_yaw: seen.gesture_yaw,
+        presence_id: seen.presence_id.clone(),
+    }
+}
+
 /// Figure center (layer origin plus half the edge) and the output size in pixels.
 fn figure_and_screen(overlay: &Overlay) -> ((f32, f32), (f32, f32)) {
     let (x, y) = overlay.bubble_pos();
@@ -3049,6 +3127,7 @@ fn tick_avatar(
     gpu: &mut OverlayGpu,
     vk: &VulkanContext,
     server: &mut SocketServer,
+    stage_hub: &crate::stage::StageHub,
     dt: f32,
     frame: &mut u32,
     projection_checked: &mut bool,
@@ -3077,6 +3156,9 @@ fn tick_avatar(
     }
     let started = Instant::now();
     avatar.advance(dt);
+    if let Some(face) = avatar.speech.take_stage_face() {
+        stage_hub.offer_face(face.into());
+    }
     if avatar.take_speech_ended() {
         if let Some(id) = avatar.bound_presence.clone() {
             server.conceal_speech_interest(&id);
@@ -3212,6 +3294,8 @@ pub fn run(
     server.queue_pending_sources();
     let _pid = crate::socket::PidFile::create(socket_path).map_err(|e| format!("pid file: {e}"))?;
     server.set_avatar_available(avatar.is_some());
+    let stage_hub = crate::stage::open_from_env();
+    let mut stage_seen = StageSeen::empty();
 
     let locked = Arc::new(AtomicBool::new(false));
     let screensaver = Arc::new(AtomicBool::new(false));
@@ -3350,6 +3434,7 @@ pub fn run(
         gpu,
         vk,
         &mut server,
+        &stage_hub,
         1.0 / 30.0,
         &mut avatar_frame,
         &mut projection_checked,
@@ -3456,6 +3541,11 @@ pub fn run(
         was_hide = hide;
 
         if hide {
+            if stage_seen.live {
+                let sample = hide_sample(&stage_seen);
+                publish_stage(&stage_hub, &sample);
+                stage_seen.live = false;
+            }
             text_memory.glass().disc_side.store(0, Ordering::Relaxed);
             // The capture thread blocks on the yield ack. Drain it here too:
             // this branch does not tick, and a Yielded left in the channel
@@ -3535,6 +3625,7 @@ pub fn run(
                     gpu,
                     vk,
                     &mut server,
+                    &stage_hub,
                     dt,
                     &mut avatar_frame,
                     &mut projection_checked,
@@ -3570,9 +3661,65 @@ pub fn run(
             place_clock = Instant::now();
             let (ow, oh) = overlay.output_size();
             let grid = gpu.take_heat_grid();
+            let sampled_ns = crate::monotonic_ns();
             let (x, y) = placement.tick(grid.as_ref(), dt, overlay.is_idle(), ow, oh);
             if (x, y) != overlay.bubble_pos() {
                 overlay.set_bubble_pos(x, y);
+            }
+            if let Some(grid) = grid.as_ref() {
+                let presence = avatar.as_ref().and_then(|a| a.bound_presence.clone());
+                let aim = presence.as_deref().and_then(|id| {
+                    server.visible_aim_target(id).map(|(mark_id, box_)| crate::stage::StageAim {
+                        id: mark_id,
+                        u: box_.u,
+                        v: box_.v,
+                        w: box_.w,
+                        h: box_.h,
+                    })
+                });
+                let talking = avatar.as_ref().is_some_and(|a| a.speech.stage_talking());
+                let (gesture_theta, gesture_yaw) = avatar.as_ref().map(|a| a.stage_gesture()).unwrap_or((0.0, 0.0));
+                let edge = overlay.side() as i32;
+                let aim_ids = server.visible_aim_ids();
+                let interests = server.visible_interests();
+                let marks = crate::stage::marks_for_aims(&aim_ids, &interests, ow, oh);
+                publish_stage(
+                    &stage_hub,
+                    &crate::stage::StageSample {
+                        kind: crate::stage::SampleKind::Visible,
+                        sampled_ns,
+                        screen_w: ow,
+                        screen_h: oh,
+                        cols: grid.cols,
+                        rows: grid.rows,
+                        cell_px: grid.cell_px,
+                        heat: &grid.heat,
+                        seat_x: x,
+                        seat_y: y,
+                        seat_edge: edge,
+                        marks,
+                        aim,
+                        talking,
+                        gesture_theta,
+                        gesture_yaw,
+                        presence_id: presence.clone(),
+                    },
+                );
+                stage_seen = StageSeen {
+                    cols: grid.cols,
+                    rows: grid.rows,
+                    cell_px: grid.cell_px,
+                    screen_w: ow,
+                    screen_h: oh,
+                    seat_x: x,
+                    seat_y: y,
+                    edge,
+                    talking,
+                    gesture_theta,
+                    gesture_yaw,
+                    presence_id: presence,
+                    live: true,
+                };
             }
         }
 

@@ -31,6 +31,33 @@ fn wrong_topology_is_rejected() {
     assert!(a.binding.validate(&a.mesh.rest, &idx).is_err());
 }
 
+#[test]
+fn stage_gesture_is_the_command_steer_stored() {
+    let mut a = rest_actor();
+    a.talking = true;
+    a.steer(
+        0.016,
+        Some(crate::highlight::UvBox { u: 0.8, v: 0.2, w: 0.1, h: 0.04 }),
+        (200.0, 400.0),
+        (1920.0, 1080.0),
+    );
+    let got = a.stage_gesture();
+    assert_eq!(got, a.gesture_cmd);
+    assert!(got.0.is_finite() && got.1.is_finite());
+    assert!(got.0.abs() > 0.01 || got.1.abs() > 0.01);
+    a.demo_motion = true;
+    assert_eq!(a.stage_gesture(), (0.0, 0.0));
+    a.demo_motion = false;
+    a.talking = false;
+    a.steer(
+        0.016,
+        Some(crate::highlight::UvBox { u: 0.8, v: 0.2, w: 0.1, h: 0.04 }),
+        (200.0, 400.0),
+        (1920.0, 1080.0),
+    );
+    assert_eq!(a.stage_gesture(), (0.0, 0.0));
+}
+
 fn finite_all(a: &AvatarActor) -> bool {
     a.posed.iter().all(|s| s.position.iter().chain(&s.rotation).chain(&s.scale).all(|v| v.is_finite()))
 }

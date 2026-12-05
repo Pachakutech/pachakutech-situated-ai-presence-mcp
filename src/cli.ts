@@ -26,6 +26,7 @@ import { fuseCommand, locateCommand, screenTextCommand } from "./locate/run.js";
 import { bridgeCommand } from "./bridge/host.js";
 import { installBridge } from "./bridge/install.js";
 import { sidecarReport } from "./sidecar/doctor.js";
+import { stageSocketPath } from "./stageSocket.js";
 import { sidecarCommand } from "./sidecar/run.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -242,6 +243,11 @@ async function doctor() {
     !existsSync(videoDevice) || canAccess(videoDevice),
     "needed for webcam ingress; join the 'video' group if this fails and a webcam is present",
   ]);
+
+  const stage = stageSocketPath(process.env);
+  if (stage) {
+    checks.push([`stage socket ${stage}`, true, ""]);
+  }
 
   console.log("presence doctor\n");
   for (const [label, ok, note] of checks) {

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { socketReachable } from "../src/reach.ts";
 import { modelsUrl, presenceSocketPath, sidecarSocketPath } from "../src/sidecar/config.ts";
 import { sidecarReport, type SidecarProbes } from "../src/sidecar/doctor.ts";
+import { stageSocketPath } from "../src/stageSocket.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -253,6 +254,43 @@ test("DR10 socket probe", async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("AO1 doctor names the stage socket and does not connect", () => {
+  assert.equal(stageSocketPath({}), null);
+  assert.equal(stageSocketPath({ PRESENCE_STAGE: "" }), null);
+  assert.equal(stageSocketPath({ PRESENCE_STAGE: "0" }), null);
+  assert.equal(stageSocketPath({ PRESENCE_STAGE: "udp" }), null);
+  assert.equal(
+    stageSocketPath({ PRESENCE_STAGE: "1", XDG_RUNTIME_DIR: "/run/user/1" }),
+    "/run/user/1/pachakutech/stage.sock",
+  );
+  assert.equal(
+    stageSocketPath({ PRESENCE_STAGE: "json", PRESENCE_DAEMON_SOCKET: "/var/p/presence.sock" }),
+    "/var/p/stage.sock",
+  );
+  assert.equal(
+    stageSocketPath({ PRESENCE_STAGE: "1", PRESENCE_STAGE_SOCKET: "/tmp/custom.sock" }),
+    "/tmp/custom.sock",
+  );
+  assert.equal(
+    stageSocketPath({
+      PRESENCE_STAGE: "1",
+      PRESENCE_STAGE_SOCKET: "",
+      PRESENCE_DAEMON_SOCKET: "/var/p/presence.sock",
+    }),
+    "/var/p/stage.sock",
+  );
+
+  const cli = readFileSync(join(root, "src/cli.ts"), "utf8");
+  const start = cli.indexOf("async function doctor()");
+  const end = cli.indexOf("\nfunction finite(");
+  const body = cli.slice(start, end);
+  assert.match(body, /stage socket/);
+  assert.equal(body.includes("socketReachable(stage"), false);
+  const stageAt = body.indexOf("stageSocketPath");
+  const printed = body.indexOf("stage socket ${stage}");
+  assert.ok(stageAt >= 0 && printed > stageAt);
 });
 
 function filesUnder(dir: string): string[] {

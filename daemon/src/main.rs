@@ -73,6 +73,15 @@ fn avatar_manifest() -> PathBuf {
     candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from("assets/avatar_manifest.json"))
 }
 
+/// `CLOCK_MONOTONIC` nanoseconds. `sampledNs` and `playheadOriginNs` both come from here.
+pub(crate) fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    (ts.tv_sec as u64).saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec as u64)
+}
+
 fn socket_path() -> PathBuf {
     // Same override the Node client reads, so `presence daemon stop` reaches
     // the process it started.

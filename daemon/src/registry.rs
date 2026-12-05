@@ -477,6 +477,13 @@ impl Registry {
         self.interests.visible(now).into_iter().find(|(id, _)| id == key).map(|(_, box_)| box_)
     }
 
+    /// The mark id and box this presence is pointing at, while that mark is showing.
+    pub fn visible_aim_target(&self, presence_id: &str, now: Instant) -> Option<(String, UvBox)> {
+        let key = self.aim_of.get(presence_id)?.clone();
+        let box_ = self.interests.visible(now).into_iter().find(|(id, _)| id == &key)?.1;
+        Some((key, box_))
+    }
+
     /// Phrase ids the presences are pointing at, while those marks are still visible.
     /// One id per aim. The heat field uses these and ignores companion bars.
     pub fn visible_aim_ids(&self, now: Instant) -> Vec<String> {
