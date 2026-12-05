@@ -52,7 +52,7 @@ Most of the findings below are places where one of those four is missing.
 On a `SOCK_STREAM` socket, a non-blocking write that sends 4 KB of a 10 KB line has already put bytes on the wire. You can't drop it afterwards. The peer then receives half of line N glued to the front of line N+1. That is a decode error, and it loses both lines.
 
 Options, in order of preference:
-- **`SOCK_SEQPACKET` (or `SOCK_DGRAM`) on a Unix socket.** The kernel delivers or drops a whole message. This matches the "drop the line" semantics in the plan and gives free framing. It is also what the Argus socket in G2 already needs, since G2 sends "one datagram". Use one idiom for both. <- AB
+- **`SOCK_SEQPACKET` (or `SOCK_DGRAM`) on a Unix socket.** The kernel delivers or drops a whole message. This matches the "drop the line" semantics in the plan and gives free framing. It is also what the Argus socket in G2 already needs, since G2 sends "one datagram". Use one idiom for both.
 - **Keep `SOCK_STREAM`, with a one-slot pending buffer.** If a line is partly written, finish it before taking the next snapshot. If it can't finish within the next tick, close the connection and let the peer reconnect.
 - **Add a length prefix** so the peer can resync after a partial write.
 
@@ -93,7 +93,7 @@ Recommended:
 - Split the traffic into a **slow lane** and a **fast lane**:
   - Slow lane: heat and marks, at ≤10 Hz as planned.
   - Fast lane: `{talking, jawOpen, seat, aim center}`, a ~60-byte message at 30–60 Hz, from the same thread, with the same latest-wins slot. The overlay present rate may cap it. Check what `tick_avatar` runs at.
-- Better still for the mouth: send **timestamped jaw samples with an audio-playhead time** (monotonic time at which that sample is audible). The peer delays its own render by a fixed few frames and interpolates. That is the time-rectified version of "most recent output": the peer interpolates against its own clock instead of snapping to the last value. <- AB
+- Better still for the mouth: send **timestamped jaw samples with an audio-playhead time** (monotonic time at which that sample is audible). The peer delays its own render by a fixed few frames and interpolates. That is the time-rectified version of "most recent output": the peer interpolates against its own clock instead of snapping to the last value.
 - Whatever the rate, the peer should smooth `LookAtTarget` and `Seat` (a critically damped follow) and not jump at 10 Hz. ACE look-at graphs generally want a continuous target. **[verify]**
 
 ## Should fix
@@ -217,3 +217,46 @@ G1's ritual assumes a wlroots compositor (Hyprland, or Weston built with layer-s
 6. G3: choose the shim or the peer. Add the present-p99 acceptance and a read deadline with fallback.
 
 If these changes are made, I'd approve both plans without further comment. I'd be happy to turn any of these into edits to the plan files.
+
+---
+
+# Addendum: re-review of the revised plans (4 Dec 2026)
+
+Scope: I re-read the revised `stage_for_ace.md` and `greet_the_jetsons.md` against the review above. This is a read of the plan text, not the code, and I did not re-read every acceptance line. Hardware behavior is still marked **[verify]**.
+
+## Outcome
+
+**Approved.** Every must-fix item is adopted or decided with reasons I accept. The items below are small additions, not blockers.
+
+## Where the revisions overrule my review
+
+- **S4, no 30–60 Hz mouth lane (agreed).** I proposed a fast lane of jaw samples. The revision sends the cue curve once per clip (`PSTF`), stamped with `CLOCK_MONOTONIC` at `Playing.start` and the audio latency, and the peer samples it on its own clock. That is the better design. Delivery delay drops out of the mouth, and the 60 ms fade is reproduced instead of approximated. A sampled lane would have re-encoded a curve the daemon already holds.
+- **J5, shim before peer process (agreed).** A board-built `libpresence_trt.so` with a C ABI keeps the frame inside the daemon. The peer is the G6 escalation, not the first shape.
+- **J7, `Reading.at` stays the publish instant (agreed).** Moving it to capture time would age a Tesseract reading by its whole `worked` time, so `ageMs` and `MAX_AGE` would no longer mean what they mean today.
+- **J2, a publish rule instead of a `sync_file` (accepted).** Wait for the transform, sync, then send kind `2`. Tearing is recorded on the board and gets a ticket only if seen.
+
+## Adopted as I asked
+
+Stage: `SOCK_SEQPACKET` with `MSG_DONTWAIT | MSG_NOSIGNAL`, the slow-reader test (AO1.4), `sampledNs` / `frame` / `ttlMs` / `hidden`, the hide tombstone, swap-and-release slot, newest-wins mailbox on the Kit peer, TTL and hidden clearing (AO2.6), rounded values, and `set_variable` scoped to operator-named variables.
+
+Jetsons: release and yield-ack kinds (4 and 5), drop-when-no-free-buffer, `seq` and `ts_ns` on frames, a 500 ms silence timeout, floor/ceil in `place_on_capture`, the shim's C ABI with a low-priority stream and a 500 ms deadline, `trt_open` at thread start, and the G5 compositor probe moved before G2.
+
+## Remaining items
+
+### Stage for ACE
+
+- **R1. State the clock domain.** `PSTF` playhead math compares `playheadOriginNs` with the peer's `time.monotonic_ns()`. That is correct only because both processes are on one host and share `CLOCK_MONOTONIC`. Write that assumption into AO0 as a rule. A peer in a container with its own time namespace, or on another machine, would show the mouth drifting with no error. **[verify]** that Python's `time.monotonic_ns()` maps to `CLOCK_MONOTONIC` on the pinned Kit's Python.
+- **R2. Bound the mouth when `ended` is lost.** The daemon retries a dropped `PSTF` end (AO1 §7), but the peer should not depend on it. Add a peer rule: once `t` is past the last cue plus the fade, `sample_jaw` returns 0 and `presence:talking` goes false without an end datagram. The same applies when the daemon disappears mid-clip. A disconnect should zero the jaw and clear `talking`.
+
+### Greet the Jetsons
+
+- **R3. A trigger for the GPU-hitch decision (J6).** The plan defers any duty-cycle fix until "the board table says the layer hitched". The Board table has no row that would say so. Add rows for present-loop frame-time p50 and p99 with `PRESENCE_SCREEN_TEXT=trt` on and off, over the same 60 s window, and a note of the present rate. Without them the deferred ticket has no trigger.
+- **R4. Make the G6 promotion automatic.** The plan says a CUDA fault that kills the daemon promotes the shim into a peer. The 500 ms deadline catches a hang but not a fatal fault. Add one line to G3: the first daemon death traced to the shim (a crash with a CUDA or `libpresence_trt` frame in the backtrace) is the trigger. Record it in the board table, and don't revisit it.
+- **R5. Probe the NvMap import first (J4).** G2 stops if the first kind `1` import fails, which is safe. It would still save time to run a throwaway import of one `NvBufSurface` fd before the peer's socket code is written. It can be a few lines in the board ritual and one Board table row ("NvMap RGBA fd imports: yes/no").
+- **R6. VIC contention.** G2's `NvBufSurfTransform` and G4's rescale share VIC **[verify]**. GJ4.4 records rescale time. Add the Argus kind `2` rate with the long-edge variable on and off, so a G2 frame-rate drop is visible.
+
+## Suggested next steps
+
+1. Add R1 and R2 to AO0/AO3.
+2. Add R3 and R5 as rows in the Board table, and R4 as one line in G3.
+3. Run the board ritual. The plans have no more design questions that the board can't answer.
