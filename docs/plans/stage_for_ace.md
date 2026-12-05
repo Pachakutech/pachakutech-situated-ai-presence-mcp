@@ -1,6 +1,6 @@
 # Stage for ACE
 
-29 November 2026. Not started. Revised the same day after [`review_stage_for_ace_and_greet_the_jetsons.md`](review_stage_for_ace_and_greet_the_jetsons.md) Part 1. The Jetsons half of that review is folded into [`greet_the_jetsons.md`](greet_the_jetsons.md). The why and the phase order are [`ace_omni.md`](ace_omni.md). This file is the sequence of tickets. Each one names the functions that already exist, the environment variable that selects the new path, the message that must stay coherent, and the commit that lands it.
+29 November 2026. Not started. Revised the same day after [`review_stage_for_ace_and_greet_the_jetsons.md`](review_stage_for_ace_and_greet_the_jetsons.md) Part 1, and again on 4 December 2026 after that review's addendum. The Jetsons half of that review is folded into [`greet_the_jetsons.md`](greet_the_jetsons.md). The why and the phase order are [`ace_omni.md`](ace_omni.md). This file is the sequence of tickets. Each one names the functions that already exist, the environment variable that selects the new path, the message that must stay coherent, and the commit that lands it.
 
 The desktop Gaussian stays the body on the layer-shell. Omniverse is a second window that reads a snapshot of the attention the daemon already computed. [`greet_the_jetsons.md`](greet_the_jetsons.md) is a sibling plan. These tickets do not wait on it, and they do not add a JetPack library.
 
@@ -15,6 +15,14 @@ The wire is one `PSTF` datagram per clip: the cue jaws, `CLOCK_MONOTONIC` at `Pl
 **S8.** The plane, the mark quads, and `/World/LookAtTarget` and `/World/Seat` are USD writes. They show with no Animation Graph. Custom attributes on `/World/Presence` are inspectable copies of the same numbers. They are not graph inputs.
 
 Omniverse Animation Graph (`omni.anim.graph.core`, documented as beta) evaluates variables created on that graph, and `get_character` / `set_variable` apply in Play mode. The official example sets the bare name (`"WALKING"`, `"MyBoolean"`). An Isaac Sim 5 report sets `graph:variable:{name}` and, for an IK target, a character-local `Vector3`. This plan does not guess that space. Look-at stays the prim. Talking and jaw are `set_variable` only when the operator names the SkelRoot and the variable names. A missing character handle leaves the plane running and logs once. The Kit table records Play, the handle, and which name string this Kit accepted. A face that moves only through Audio2Face blendshapes waits on AO6. The jaw float is our 0–1 cue sample, not an ARKit weight.
+
+## From the 4 December addendum
+
+R1 and R2 are folded into AO0 and AO3. Neither one changes the wire.
+
+**R1.** `sampledNs` and `playheadOriginNs` are `CLOCK_MONOTONIC` on the daemon's host. The peer subtracts them from `time.monotonic_ns()` in that same time namespace. CPython on Linux takes `time.monotonic_ns()` from `clock_gettime(CLOCK_MONOTONIC)`. `stage.sock` is a filesystem socket, so these tickets have one host. A Kit whose monotonic clock has its own offset is outside the plan, and nothing on the datagram would report the drift. The Kit table records the peer's reading minus `sampledNs` across a few seconds. System-Python tests keep using the language clock.
+
+**R2.** `FaceAnim::sample` returns jaw 0 once `t` reaches `max(duration, the last cue's end)`. The 60 ms fade is the crossfade at the opening of a cue, capped at half that cue's length. It does not hold the last jaw open after the clip. AO1 still retries a `PSTF` that met `EAGAIN`. The peer closes the jaw at that bound with no `ended` datagram. `presence:talking` stays the fresh `PSTG` boolean, so a course can remain marked through the gap before the next clip. A hidden snapshot, a snapshot older than `ttlMs`, a socket disconnect, and `ended: true` store talking false and jaw 0. That is the close when the daemon is gone and the end datagram never arrives.
 
 ## Read first
 
@@ -57,6 +65,7 @@ Do not rebuild any of this, and do not move it to match the sketch in the concep
 6. **The overlay thread does not wait on a peer.** A full socket or a slow reader drops the line. The present loop, the heat shader, and `MIN_GAP` stay as they are.
 7. **A missing peer leaves the desktop alone.** A failed bind logs once. The layer, speech, and highlights keep running.
 8. **x86 CI stays free of Kit.** `cargo test --manifest-path daemon/Cargo.toml --bin presence-daemon` needs no Omniverse install. The Python UV map runs under the system Python with no `pxr` import.
+9. **The two timestamps share one clock.** `sampledNs` and `playheadOriginNs` are `CLOCK_MONOTONIC` nanoseconds on the daemon's host. The peer reads `time.monotonic_ns()` in the same time namespace. These tickets do not give `stage.sock` a network address.
 
 ## Order
 
@@ -131,7 +140,7 @@ A hidden datagram sets `hidden` true, leaves `heat.values` empty, leaves `marks`
 }
 ```
 
-`clip` increments at each `start_playback`. `playheadOriginNs` is `CLOCK_MONOTONIC` captured in the same breath as `Playing.start = Instant::now()`. `latencyNs` is `SpeechConfig.latency`. `cues` are that clip's `FaceAnim` cues, with `jaw` taken from `shape_target` of the cue's shape letter (A 0.00, B 0.10, C 0.45, D 0.85, E 0.40, F 0.20, G 0.10, H 0.35, anything else 0). An ended datagram sets `ended` true, `cues` to `[]`, and `durationS` to 0. More than 512 cues is `Err`.
+`clip` increments at each `start_playback`. `playheadOriginNs` is `CLOCK_MONOTONIC` captured in the same breath as `Playing.start = Instant::now()`. `sampledNs` is the same clock, taken in the overlay. The peer subtracts either stamp from `time.monotonic_ns()` only in that same time namespace. `latencyNs` is `SpeechConfig.latency`. `cues` are that clip's `FaceAnim` cues, with `jaw` taken from `shape_target` of the cue's shape letter (A 0.00, B 0.10, C 0.45, D 0.85, E 0.40, F 0.20, G 0.10, H 0.35, anything else 0). An ended datagram sets `ended` true, `cues` to `[]`, and `durationS` to 0. More than 512 cues is `Err`.
 
 5. **`gestureTheta` and `gestureYaw` are the commands `steer` just computed, before the springs.** Theta uses `aim_theta`'s compass (0 below, +π/2 viewer's right). Yaw uses `aim_yaw`'s compass (0 above and below, +π/2 viewer's right). They are `0` when `steer` commands rest, which includes a visible mark while she is quiet. The aim box stays on the line in that case, so a later peer can look at the mark while the local arms stay down.
 
@@ -252,7 +261,7 @@ Fixture: `aspect_h` for 1920×1080 is `0.5625`. `(0, 0)` maps to `(-0.5, 0.28125
 
 5. **The reader is a mailbox.** A reader thread connects to `PRESENCE_STAGE_SOCKET`, otherwise `$XDG_RUNTIME_DIR/pachakutech/stage.sock`, as `SOCK_SEQPACKET`. It `recv`s whole datagrams and keeps only the newest `PSTG` and the newest `PSTF`. Three grids in one tick become one apply. A refused connection retries every 1 s on that thread. `apply(mailbox)` does no socket I/O. The Kit update callback, when Kit is present, calls `apply` once per tick inside one USD change block. The README states that the heat is the grid from the present fence, published at most ten times a second, so it is already a frame or two behind the marks it was stamped with.
 
-6. **Stale and hidden clear the plane.** `apply` of `hidden: true` clears the heat texture, hides the three mark prims, and returns the seat and look-at prims to the plane center. `apply` of a `PSTG` whose `sampledNs` is older than `ttlMs` against `time.monotonic_ns()` does the same clear. A decode error leaves the previous mailbox entry in place and does not refresh `sampledNs`. Disconnect clears as a tombstone does. The script never opens `presence.sock`.
+6. **Stale and hidden clear the plane.** `apply` of `hidden: true` clears the heat texture, hides the three mark prims, and returns the seat and look-at prims to the plane center. `apply` of a `PSTG` whose `sampledNs` is older than `ttlMs` against `time.monotonic_ns()` does the same clear. The subtraction uses the shared `CLOCK_MONOTONIC` from the rules above. A decode error leaves the previous mailbox entry in place and does not refresh `sampledNs`. Disconnect clears as a tombstone does. AO3 writes jaw 0 and talking false on that same clear. The script never opens `presence.sock`.
 
 7. **Prims that AO3 will move already exist.** `/World/LookAtTarget`, `/World/Seat`, and `/World/Presence` are in `stage.usda`. This ticket leaves LookAtTarget and Seat at the plane center. `/World/Presence` carries `presence:talking` (bool, default false) and `presence:jawOpen` (float, default 0) as inspectable copies. AO2 does not write them yet.
 
@@ -294,7 +303,7 @@ The same peer moves `/World/LookAtTarget` toward the aim box and `/World/Seat` t
 
 3. **Both prims follow through one critically damped spring.** `LOOK_OMEGA` is 8, so a step settles in about half a second (`4 / omega`). `apply` integrates the spring with the tick `dt` and writes the sprung translation. A 10 Hz stair in the datagrams does not teleport the prim. The local arm spring (`AIM_OMEGA` 5/3) stays the arm spring. This constant is for the stage prims.
 
-4. **The jaw is `sample_jaw` on the cue curve.** `t = (time.monotonic_ns() - playheadOriginNs) / 1e9 - latencyNs / 1e9`. The peer uses `time.monotonic_ns()`, which on Linux is `CLOCK_MONOTONIC`, and does not use the Kit timeline. `sample_jaw` matches `FaceAnim::sample`: the cue with the greatest `start <= t`, a fade of `fadeS` (0.06) capped at half the cue length, and smoothstep `k * k * (3 - 2 * k)` from the previous cue's jaw to this cue's jaw. `t < 0`, `t` past `durationS`, `ended: true`, a hidden `PSTG`, and a cleared stage all yield jaw 0. `/World/Presence.presence:jawOpen` stores that sample. `/World/Presence.presence:talking` stores the `PSTG` boolean. These attributes are the inspectable copy. AO5 is what speaks to an Animation Graph.
+4. **The jaw is `sample_jaw` on the cue curve.** `t = (time.monotonic_ns() - playheadOriginNs) / 1e9 - latencyNs / 1e9`. The peer uses `time.monotonic_ns()`. On CPython for Linux that reading is `CLOCK_MONOTONIC`, in the same time namespace as the daemon, and the Kit timeline is not the playhead. `sample_jaw` matches `FaceAnim::sample`: the cue with the greatest `start <= t`, a fade of `fadeS` (0.06) capped at half that cue's length, and smoothstep `k * k * (3 - 2 * k)` from the previous cue's jaw to this cue's jaw. The fade lies at the opening of the cue. Jaw is 0 when `t < 0`, when `ended` is true, when the snapshot is hidden or the stage has been cleared, and when `t` has reached `max(durationS, the last cue's end)`. That bound closes the clip. An absent `ended` datagram still closes the jaw there. `/World/Presence.presence:jawOpen` stores the sample. `/World/Presence.presence:talking` stores the `PSTG` boolean while that snapshot is fresh, including after this clip's jaw has returned to 0. A hidden snapshot, a snapshot older than its `ttlMs`, a socket disconnect, and `ended: true` store talking false and jaw 0. These attributes are the inspectable copy. AO5 is what speaks to an Animation Graph.
 
 5. **`gestureTheta` and `gestureYaw` are stored and not applied to a joint.** The script keeps them on `/World/Presence` as `presence:gestureTheta` and `presence:gestureYaw`. This ticket does not rotate a bone by those angles, because they are the local `Point` clip's screen compass, and the ACE rig's joint names are a different skeleton.
 
@@ -302,8 +311,9 @@ The same peer moves `/World/LookAtTarget` toward the aim box and `/World/Seat` t
 
 - **AO3.1** After the spring has settled, aim `{u: 0, v: 0, w: 1, h: 1}` on a 1920×1080 datagram places LookAtTarget at `(0, 0)`. Aim null and seat center UV `(0.5, 0.5)` settle at the same point. One apply at `dt` 1/60 from the origin moves the prim strictly less than the full step.
 - **AO3.2** Seat UV `(0, 0)` is the spring target `plane_point(0, 0, aspect_h)`. The settled prim is that point.
-- **AO3.3** Cues `(0.0, 0.1, jaw 0)` then `(0.1, 0.5, jaw 0.85)` with `fadeS` 0.06 yield jaw 0 at `t = 0.1`, jaw 0.425 at `t = 0.13`, and jaw 0.85 at `t = 0.16`. `ended: true` yields 0. `presence:jawOpen` stores the sample. `talking: true` stores `presence:talking`. The test uses a stand-in attribute map so Kit can copy the same map onto `pxr` attributes.
+- **AO3.3** Cues `(0.0, 0.1, jaw 0)` then `(0.1, 0.5, jaw 0.85)` with `fadeS` 0.06 yield jaw 0 at `t = 0.1`, jaw 0.425 at `t = 0.13`, and jaw 0.85 at `t = 0.16`. `ended: true` yields 0. A `PSTF` with `durationS` 0.5, one cue `(0.0, 0.5, jaw 0.85)`, and no `ended` datagram yields jaw 0 at `t = 0.5`. The same cue with `durationS` 0.4 yields jaw 0.85 at `t = 0.45` and jaw 0 at `t = 0.5`. `presence:jawOpen` stores the sample. `talking: true` on a fresh `PSTG` stores `presence:talking` even when the jaw sample is already 0. The test uses a stand-in attribute map so Kit can copy the same map onto `pxr` attributes.
 - **AO3.4** `gestureTheta` 1.57 does not change the look-at spring target. A `PSTG` with no accompanying `PSTF` leaves the jaw at 0.
+- **AO3.5** After a fresh `PSTG` with `talking: true` and a `PSTF` whose `durationS` is 1.0, a disconnect leaves `presence:jawOpen` at 0 and `presence:talking` false. An apply of a `PSTG` whose `sampledNs` is older than `ttlMs` does the same. Neither case applies an `ended` datagram.
 
 ### Out of scope
 
@@ -316,7 +326,7 @@ The same peer moves `/World/LookAtTarget` toward the aim box and `/World/Seat` t
 
 ### Done when
 
-AO3.1–AO3.4 pass under system Python. Commit titled `stage: the look-at target sits on the aim mark`.
+AO3.1–AO3.5 pass under system Python. Commit titled `stage: the look-at target sits on the aim mark`.
 
 ---
 
@@ -442,4 +452,5 @@ Filled when someone runs AO2 in Kit. Empty cells stay empty until then.
 | `get_character` path and whether it returned a handle | |
 | `set_variable` name that this Kit accepted, bare or `graph:variable:` | |
 | Jaw moved from a `PSTF` clip | |
+| Peer monotonic minus `sampledNs`, a few seconds apart | |
 | Notes | |

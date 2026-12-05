@@ -1,6 +1,6 @@
 # Greet the Jetsons
 
-29 November 2026. Not started. Revised the same day after [`review_stage_for_ace_and_greet_the_jetsons.md`](review_stage_for_ace_and_greet_the_jetsons.md) Part 2. The why and the phase order are [`meet_the_jetsons.md`](meet_the_jetsons.md). This file is the sequence of tickets. Each one names the functions that already exist, the environment variable that selects the new path, the message that must stay coherent, and the commit that lands it.
+29 November 2026. Not started. Revised the same day after [`review_stage_for_ace_and_greet_the_jetsons.md`](review_stage_for_ace_and_greet_the_jetsons.md) Part 2, and again on 4 December 2026 after that review's addendum. The why and the phase order are [`meet_the_jetsons.md`](meet_the_jetsons.md). This file is the sequence of tickets. Each one names the functions that already exist, the environment variable that selects the new path, the message that must stay coherent, and the commit that lands it.
 
 Desktop x86_64 under Hyprland stays the primary machine. A Jetson is the first new body. The MCP tools, the three sockets, and `queryScreenText`'s keys stay as they are through every ticket here.
 
@@ -18,13 +18,13 @@ A peer process would isolate a CUDA crash, and it would also mean shipping the c
 
 **J3 is a silence timeout on the Argus path.** Kind `2` carries `ts_ns`, `CLOCK_MONOTONIC` in the peer after that sync. Half a second without a fresh stamp clears the current webcam index and the body samples the desktop again. The imports stay, so the next frame resumes. The USB path has no stamp and keeps today's behavior. A peer that never connected is still GJ2.4.
 
-**J4 can leave CSI color with nothing to show, and only that.** The Vulkan line is `supports_dma_buf_import`. The capture thread's dmabuf-or-SHM choice is `supports_zero_copy_capture`, which also wants the DRM modifier extension. SHM is the desktop path when that choice is false, and it already exists. Neither line proves that an NvMap fd from `NvBufSurface` imports. G2 is written against the zero-copy import. If the first kind `1` import fails, that commit stops. The one follow-up this plan allows is a CPU map of the same RGBA surface, uploaded at the present rate. CUDA/EGL interop is not that follow-up.
+**J4 can leave CSI color with nothing to show, and only that.** The Vulkan line is `supports_dma_buf_import`. The capture thread's dmabuf-or-SHM choice is `supports_zero_copy_capture`, which also wants the DRM modifier extension. SHM is the desktop path when that choice is false, and it already exists. Neither line proves that an NvMap fd from `NvBufSurface` imports. Before G2's socket is exercised on the board, one RGBA `NvBufSurface` fd is imported on its own. The board table records yes or no. A no stops the zero-copy commit on that image. The one follow-up this plan allows is a CPU map of the same RGBA surface, uploaded at the present rate. CUDA/EGL interop is not that follow-up. The datagram's host tests do not wait on the row.
 
-**J6's hitch is a measurement.** The shim enqueues on a low-priority CUDA stream and gives up the reader if `cudaStreamQuery` is still busy at 500 ms. `MIN_GAP` stays 100 ms. A duty cycle that stretches the gap from the present loop is a later ticket, and only if the board table says the layer hitched. A separate process does not take TensorRT off the one GPU.
+**J6's hitch is a measurement.** The shim enqueues on a low-priority CUDA stream and gives up the reader if `cudaStreamQuery` is still busy at 500 ms. `MIN_GAP` stays 100 ms. The board table records present-loop frame time p50 and p99, and the present rate, over one 60 s window with `PRESENCE_SCREEN_TEXT=trt` and the same window with the variable unset. A duty cycle that stretches the gap from the present loop is a later ticket, and only when those rows are filled and the TRT p99 is the one that stretched the loop. A separate process does not take TensorRT off the one GPU. The 500 ms deadline is that hang. A process death whose backtrace contains `libpresence_trt` or a CUDA frame from `trt_open` or `trt_infer` is the G6 promotion, recorded once in the same table.
 
 **J7.** The shim opens when the `screen-text` thread starts and capture is enabled, before the first frame. `Reading.at` stays the publish instant. `ageMs` and `MAX_AGE` already mean that, and moving `at` back to the capture would age a desktop Tesseract reading by its whole `worked` time. The upload of the SHM frame is the v1 cost. A later zero-copy of the overlay's dmabuf into CUDA waits with G6.
 
-**G4.** `place_on_capture` uses `floor` on `x, y` and `ceil` on the far edges, so a mapped box still contains the word. VIC is shared with the Argus transform. The README says the long-edge variable is for a TRT input and will hurt Tesseract on small text. GJ4.4 records the rescale time with the variable on and off.
+**G4.** `place_on_capture` uses `floor` on `x, y` and `ceil` on the far edges, so a mapped box still contains the word. VIC is shared with the Argus transform. The README says the long-edge variable is for a TRT input and will hurt Tesseract on small text. GJ4.4 records the rescale time with the variable on and off. When the Argus peer is publishing in that same session, the table also records the kind `2` rate with the variable on and off. Those two cells stay empty when the peer is not on the board.
 
 **G5 moves in front of the peer.** L4T desktop images ship GNOME. The first board hour fills the compositor rows and the Vulkan line. G2's board half waits until layer-shell and screencopy have bound, or until a ticket names the one present path that image needs. The probe is the ritual G1 already described. It is not a second compositor inside this plan.
 
@@ -181,7 +181,7 @@ PRESENCE_DAEMON_BIN=daemon/target/aarch64-unknown-linux-gnu/release/presence-dae
 
 5. **`package.json` `cpu` stays `["x64"]` in this commit.** A Jetson checkout runs `node dist/cli.js` from git. npm's cpu filter applies to the published package. The tarball does not advertise arm64 while `native/linux-aarch64/presence-daemon` is absent.
 
-6. **The board ritual is the exit, and it is written into the board table below.** Its first hour is the G5 probe: compositor name, whether `zwlr_layer_shell_v1`, `zwlr_screencopy_manager_v1`, and `zwp_linux_dmabuf_v1` bound, and the two log lines below. G2 waits on those rows. On a session where layer-shell and screencopy bound: `presence daemon start` with the staged arm64 binary, `spawn`, a point or a breathe, `speak` of one short line, `retire`. Piper and Rhubarb are whatever aarch64 binaries the operator put in the speech environment. A missing or wrong-arch Piper logs and the process stays up; the ritual still records whether audio was heard. The Vulkan line is `[vulkan] device: … | zero-copy dma_buf import: yes` or `no (falls back to a copy path once one exists)`. That `yes`/`no` is `supports_dma_buf_import` only. The capture line is `[overlay] capture thread started (dmabuf mode, gated by session activity)` or the same sentence with `SHM`, and that choice is `supports_zero_copy_capture`. A `no` on the Vulkan line leaves the desktop on SHM. It does not, by itself, choose the Argus crossing. The Argus crossing is decided by the first kind `1` import, in G2.
+6. **The board ritual is the exit, and it is written into the board table below.** Its first hour is the G5 probe: compositor name, whether `zwlr_layer_shell_v1`, `zwlr_screencopy_manager_v1`, and `zwp_linux_dmabuf_v1` bound, and the two log lines below. G2 waits on those rows. On a session where layer-shell and screencopy bound: `presence daemon start` with the staged arm64 binary, `spawn`, a point or a breathe, `speak` of one short line, `retire`. Piper and Rhubarb are whatever aarch64 binaries the operator put in the speech environment. A missing or wrong-arch Piper logs and the process stays up; the ritual still records whether audio was heard. The Vulkan line is `[vulkan] device: … | zero-copy dma_buf import: yes` or `no (falls back to a copy path once one exists)`. That `yes`/`no` is `supports_dma_buf_import` only. The capture line is `[overlay] capture thread started (dmabuf mode, gated by session activity)` or the same sentence with `SHM`, and that choice is `supports_zero_copy_capture`. A `no` on the Vulkan line leaves the desktop on SHM. It does not, by itself, choose the Argus crossing. That crossing is G2's NvMap row: one RGBA `NvBufSurface` fd, imported on the board before that peer's socket is exercised there. This ritual does not allocate the surface.
 
 7. **Speech packaging is unchanged.** `native/linux-x64/speech/` is not copied into the arm64 tree by this ticket.
 
@@ -233,7 +233,7 @@ GJ1.1–GJ1.3 pass on the dev machine. Commit titled `package: stage an arm64 da
 
 4. **The pixels that cross are linear RGBA.** The peer allocates an `NvBufSurface` of `NVBUF_COLOR_FORMAT_RGBA`, pitch layout, and runs `NvBufSurfTransform` from the Argus surface into it. NVIDIA's own note on this API is that 24-bit BGR is not the supported color; 32-bit RGBA is. The fd exported to the daemon is that RGBA surface, one plane, modifier linear (`0`). `drm_format` on the wire is `DRM_FORMAT_ABGR8888` (`0x34324241`), which `drm_to_vk_format` already maps to `R8G8B8A8_UNORM`. The peer sends no NV12 and no multi-plane fd.
 
-5. **`adopt_webcam` learns the format.** `WebcamMsg::Started` gains `drm_format: u32`. `WebcamMsg::Frame` gains `seq: u32` and `ts_ns: u64`. The V4L2 sender passes `DRM_FORMAT_RG88`, `seq` `0`, `ts_ns` `0`, and the stride check stays `stride >= width * 2`. An 8888 format checks `stride >= width * 4` and imports that fourcc. The log line names the format. A format outside `drm_to_vk_format` fails the import, and the existing failure path keeps desktop color (`avatar keeps sampling the desktop`). The G2 commit has no second crossing. If that import fails on the board, stop. The follow-up ticket is one CPU map of the same RGBA surface (`NvBufSurfaceMap`), sent at no more than the present rate, uploaded the way the desktop SHM path already uploads. CUDA and EGL interop are not that ticket.
+5. **`adopt_webcam` learns the format.** `WebcamMsg::Started` gains `drm_format: u32`. `WebcamMsg::Frame` gains `seq: u32` and `ts_ns: u64`. The V4L2 sender passes `DRM_FORMAT_RG88`, `seq` `0`, `ts_ns` `0`, and the stride check stays `stride >= width * 2`. An 8888 format checks `stride >= width * 4` and imports that fourcc. The log line names the format. A format outside `drm_to_vk_format` fails the import, and the existing failure path keeps desktop color (`avatar keeps sampling the desktop`). The G2 commit has no second crossing. The first board action, once layer-shell and screencopy have bound, is one RGBA `NvBufSurface` exported as a single fd and passed to `import_dmabuf`. That program does not open `argus.sock` and does not start the sensor loop. The board table records whether the fd imported. A yes is the crossing this commit uses. A no stops this commit on that image. The follow-up ticket is one CPU map of the same RGBA surface (`NvBufSurfaceMap`), sent at no more than the present rate, uploaded the way the desktop SHM path already uploads. CUDA and EGL interop are not that ticket. GJ2.1, GJ2.2, GJ2.5, and GJ2.6 do not wait on the row.
 
 6. **A stale Argus frame returns the body to the desktop.** `ARGUS_FRAME_TTL` is 500 ms. It applies only when `ts_ns` is non-zero. The overlay compares it with its own `CLOCK_MONOTONIC`. Older than the TTL, the current webcam index is cleared and the next patch samples the desktop. The imports stay up. One log per stall: `[webcam] argus frame older than 500ms; avatar keeps sampling the desktop`. The next kind `2` resumes color. A stamp of zero, which is every V4L2 frame, does not take this path. A single missed camera frame is about 33 ms at 30 fps and must not flash the desktop; half a second is a stalled sensor.
 
@@ -258,7 +258,7 @@ GJ1.1–GJ1.3 pass on the dev machine. Commit titled `package: stage an arm64 da
 | Multi-plane import | `import_dmabuf` stays one plane. VIC/NvBufSurfTransform does the convert. |
 | `webcam_v4l2.rs` | Still unused for avatar color. |
 | A `sync_file` on kind `2` | Only if GJ2.3 records tearing. |
-| The CPU-map crossing | Only if the kind `1` import fails. CUDA and EGL interop stay out either way. |
+| The CPU-map crossing | Only if the NvMap row is no. CUDA and EGL interop stay out either way. |
 | DeepStream | G6. |
 
 ### Done when
@@ -319,14 +319,14 @@ The daemon passes `max_n` 256 and `max_l` 40. The shim owns the CUDA stream. It 
 
 8. **No weights in the git tree.** CI's fixture is a `SpotterPage` and an alphabet slice. The first real engine's binding dump, if it differs from the names above, is a one-function change in the shim. The mapper tests stay. DLA is an engine-build choice (`trtexec` on the board). The daemon has no device flag for it.
 
-9. **A CUDA fault that kills the daemon promotes the shim into G6.** The peer then posts a `SpotterPage` (the arrays above, not a frame). G3 does not build that socket. `MIN_GAP` stays 100 ms. If the board table says the layer hitched, a later ticket may add a TRT-only floor between passes. That ticket is not a change to the Tesseract gap.
+9. **A hang stays in-process. A fatal frame promotes the shim.** `PRESENCE_TRT_DEADLINE_MS` retires the reader onto `TesseractReader` and the daemon keeps running. G6 is the next shape when the process dies and a backtrace of that death contains a frame in `libpresence_trt`, or a CUDA frame reached from `trt_open` or `trt_infer`. The peer then posts a `SpotterPage` (the arrays above, not a frame). The board table records that death once. G3 does not build the peer socket after seeing it. `MIN_GAP` stays 100 ms. The present-loop rows are p50, p99, and the present rate, each over one 60 s window with `PRESENCE_SCREEN_TEXT=trt` and one 60 s window with the variable unset. A later ticket may add a TRT-only floor between passes when those rows are filled and the TRT p99 is the one that stretched the present loop. That ticket is not a change to the Tesseract gap.
 
 ### Acceptance
 
 - **GJ3.1** A page with net size half the frame maps a box `(10, 20, 30, 8)` to `(20, 40, 60, 16)`. Confidence `0.87` becomes `87`. A 41-character word is dropped. Id `0` contributes no character.
 - **GJ3.2** With `PRESENCE_TRT_CTC=1`, ids `8 8 0 3` and alphabet `h e l o` become the word of ids `8` then `3` (`h` then `l` for that fixture).
 - **GJ3.3** An uneven mapper result is still refused by `publish`.
-- **GJ3.4** On the board, with the engine and the alphabet set, a `queryScreenText` of a page that Tesseract can read returns a coherent message whose `width` and `height` are the capture, and whose `workedMs` is logged. The engine line appears before the first word line. With the library absent, the same daemon logs the fallback and the Tesseract line continues. The board table records whether the layer hitched.
+- **GJ3.4** On the board, with the engine and the alphabet set, a `queryScreenText` of a page that Tesseract can read returns a coherent message whose `width` and `height` are the capture, and whose `workedMs` is logged. The engine line appears before the first word line. With the library absent, the same daemon logs the fallback and the Tesseract line continues. The board table records present-loop p50, p99, and rate for a 60 s window on this reader, and the same three for a 60 s window on Tesseract.
 - **GJ3.5** A reader that returns the deadline failure is retired. The next capture publishes through `TesseractReader`, and `trt_infer` is not called again.
 
 ### Out of scope
@@ -381,14 +381,14 @@ Integer form, with `a = x * capture_w` and `b = seen_w` (and the same for `y`): 
 
 5. **Tests use a CPU stand-in of the geometry.** `scaled_size(1920, 1080, 960)` is `(960, 540)`. `place_on_capture` of a word at `(10, 10, 20, 8)` on a half-size image returns `(20, 20, 40, 16)` on a `1920×1080` reading. A word at `(1, 1, 1, 1)` on a `100×100` image placed onto `1920×1080` returns `(19, 10, 20, 12)`: `floor(19.2)`, `ceil(38.4) - 19`, `floor(10.8)`, `ceil(21.6) - 10`. The VPI submit itself is the board record.
 
-6. **VIC is the Argus peer's engine too.** `NvBufSurfTransform` in G2 and this rescale share it. The CUDA fallback log stays the prominent one (`[screen-text] vic rescale refused; using vpi cuda`), because that retry spends the GPU the VIC path was avoiding. `daemon/README.md` gains one sentence: `PRESENCE_VPI_LONG_EDGE` is for a TensorRT input, and it will hurt Tesseract on small text. The variable stays off unless set, and it still applies to whichever reader G0 selected.
+6. **VIC is the Argus peer's engine too.** `NvBufSurfTransform` in G2 and this rescale share it. The CUDA fallback log stays the prominent one (`[screen-text] vic rescale refused; using vpi cuda`), because that retry spends the GPU the VIC path was avoiding. `daemon/README.md` gains one sentence: `PRESENCE_VPI_LONG_EDGE` is for a TensorRT input, and it will hurt Tesseract on small text. The variable stays off unless set, and it still applies to whichever reader G0 selected. When the Argus peer is publishing during the board session, the table records the kind `2` rate with the long-edge variable off and with it on, over the same sort of window as the rescale times. A peer that is not on the board leaves those two cells empty.
 
 ### Acceptance
 
 - **GJ4.1** `scaled_size` matches the even-short-edge rule, and a long edge of `8` or `20000` leaves the size unchanged.
 - **GJ4.2** `place_on_capture` maps the half-scale fixture and the `100×100` fixture above, and it is the identity when the sizes match.
 - **GJ4.3** `publish` still sees `width` and `height` equal to the capture after a scaled read.
-- **GJ4.4** On the board, with the variable set and `libvpi.so` present, the log shows one rescale line and a coherent `queryScreenText`. The board table records the pass time with the variable on and with it off. With the library absent, the reader still posts and one fallback line is logged.
+- **GJ4.4** On the board, with the variable set and `libvpi.so` present, the log shows one rescale line and a coherent `queryScreenText`. The board table records the pass time with the variable on and with it off. When the Argus peer is publishing in that session, the same table records the kind `2` rate for each of those two settings. With the library absent, the reader still posts and one fallback line is logged.
 
 ### Out of scope
 
@@ -432,7 +432,7 @@ A GNOME shell, a portal backend, and a DRM present, until the table says the boa
 
 ## G6 — A perception peer, when a model wants one
 
-DeepStream, or a Platform Services graph, can wait. When it is written, it is a peer. It posts a `WordColumns` (or boxes that the G3 mapper already turns into one) through the same `publish` rules: equal columns, capture pixels, confidence on the 0–100 scale, the 40-character cap. It does not open `presence.sock`, it does not spawn a presence, and it does not own the layer-shell surface. The same peer is where `libpresence_trt.so` moves if the G3 ritual dies inside CUDA, and where a later upload may take the overlay's dmabuf into CUDA. No commit title until the model and the socket it writes are named.
+DeepStream, or a Platform Services graph, can wait. When it is written, it is a peer. It posts a `WordColumns` (or boxes that the G3 mapper already turns into one) through the same `publish` rules: equal columns, capture pixels, confidence on the 0–100 scale, the 40-character cap. It does not open `presence.sock`, it does not spawn a presence, and it does not own the layer-shell surface. The same peer is where `libpresence_trt.so` moves when a G3 death leaves a backtrace frame in that library or in CUDA from `trt_open` or `trt_infer`. The board table records that death once. A later upload may take the overlay's dmabuf into CUDA from this peer. No commit title until the model and the socket it writes are named.
 
 ---
 
@@ -454,9 +454,19 @@ Filled by the G1 ritual. Empty cells mean that ticket's board half has not happe
 | Spawn / point / speak / retire | |
 | Audio heard | |
 | Argus color tore | |
+| NvMap RGBA fd imports | |
+| Present frame p50, TRT off, 60 s | |
+| Present frame p99, TRT off, 60 s | |
+| Present rate, TRT off, 60 s | |
+| Present frame p50, TRT on, 60 s | |
+| Present frame p99, TRT on, 60 s | |
+| Present rate, TRT on, 60 s | |
 | Present hitch with TRT | |
+| Shim death (CUDA or `libpresence_trt` frame) | |
 | Rescale ms, variable off | |
 | Rescale ms, variable on | |
+| Kind 2 rate, long edge off | |
+| Kind 2 rate, long edge on | |
 
 ## Done when this plan is done
 
