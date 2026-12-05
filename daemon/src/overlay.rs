@@ -25,10 +25,10 @@ use crate::actors::ingress::screen_dmabuf::DmabufScreenSource;
 use crate::highlight::{aim_heat_rects, expand_paint_rect, paint_mark, rects_share_a_pixel, to_pixels, MarkColor, UvBox};
 use crate::task::{TintMark, TintSample};
 use crate::actors::ingress::screen_wlr::WlrScreenSource;
+use crate::actors::ingress::argus::{self, FrameCursor, FrameNote};
 use crate::actors::ingress::webcam_dmabuf::{self, WebcamMsg, WEBCAM_YIELD_ACK};
 use crate::actors::ingress::{
-    argus_not_built_line, camera_choice, camera_notice, CameraChoice, DmabufFrame, DmabufPlane, FrameSource,
-    IngressFrame, DRM_FORMAT_RG88,
+    camera_choice, camera_notice, CameraChoice, DmabufFrame, DmabufPlane, FrameSource, IngressFrame,
 };
 use crate::avatar::AvatarActor;
 use crate::avatar_expand::AvatarExpand;
@@ -1308,14 +1308,13 @@ wayland_client::delegate_noop!(OverlayState: ignore zwlr_screencopy_manager_v1::
 // GPU: swapchain + looking-glass pipeline targeting the layer-shell surface
 // ===========================================================================
 
-/// Webcam buffers imported once. `current` is the index the next patch may
-/// sample. `retire` holds indexes whose sampling fence has signaled and
-/// that can go back to the camera. The camera thread owns the device;
-/// this slot never maps a buffer.
+/// Webcam buffers imported once. `cursor.current` is the index the next
+/// patch may sample. `cursor.retire` holds indexes whose sampling fence
+/// has signaled and that can go back to the camera. The camera thread owns
+/// the device; this slot never maps a buffer.
 struct WebcamSlot {
     images: Vec<DmabufImportedImage>,
-    current: Option<usize>,
-    retire: Vec<u32>,
+    cursor: FrameCursor,
     requeue: Option<std::sync::mpsc::Sender<u32>>,
     failed: bool,
     /// The capture thread asked to close the device. Imports stay until the
@@ -1327,8 +1326,7 @@ impl Default for WebcamSlot {
     fn default() -> Self {
         Self {
             images: Vec::new(),
-            current: None,
-            retire: Vec::new(),
+            cursor: FrameCursor::new(0),
             requeue: None,
             failed: false,
             drop_pending: false,
@@ -1656,6 +1654,7 @@ impl OverlayGpu {
                     width: f.width,
                     height: f.height,
                     y_invert: false,
+                    linear_rgba: false,
                 })
             }
             ScreenFeedKind::Dmabuf(f) if f.has_frame => f.current.as_ref().map(|img| crate::screen_patch::CaptureView {
@@ -1664,6 +1663,7 @@ impl OverlayGpu {
                 width: img.width,
                 height: img.height,
                 y_invert: img.y_invert,
+                linear_rgba: false,
             }),
             _ => None,
         }
@@ -1672,13 +1672,13 @@ impl OverlayGpu {
     /// Pixel size of the webcam buffer the GPU may sample. None until the
     /// first dequeued frame, so the scheduler does not copy an unfilled buffer.
     pub fn webcam_extent(&self) -> Option<(u32, u32)> {
-        let index = self.webcam.current?;
+        let index = self.webcam.cursor.current?;
         let image = self.webcam.images.get(index)?;
         (image.width > 0 && image.height > 0).then_some((image.width, image.height))
     }
 
     fn webcam_view(&self) -> Option<crate::screen_patch::CaptureView> {
-        let index = self.webcam.current?;
+        let index = self.webcam.cursor.current?;
         let image = self.webcam.images.get(index)?;
         Some(crate::screen_patch::CaptureView {
             image: image.image,
@@ -1686,6 +1686,7 @@ impl OverlayGpu {
             width: image.width,
             height: image.height,
             y_invert: false,
+            linear_rgba: image.format == vk::Format::R8G8B8A8_UNORM,
         })
     }
 
@@ -1720,6 +1721,7 @@ impl OverlayGpu {
         width: u32,
         height: u32,
         stride: u32,
+        drm_format: u32,
         fds: Vec<OwnedFd>,
     ) -> Result<(), String> {
         if self.webcam.drop_pending {
@@ -1728,19 +1730,23 @@ impl OverlayGpu {
         if self.webcam.failed || !self.webcam.images.is_empty() {
             return Ok(());
         }
-        if fds.is_empty() || width == 0 || height == 0 || stride < width * 2 {
+        if fds.is_empty() || width == 0 || height == 0 || !argus::stride_ok(drm_format, width, stride) {
             self.webcam.failed = true;
             return Err(format!(
-                "webcam buffers are unusable ({width}x{height} stride {stride}, {} fds)",
+                "webcam buffers are unusable ({width}x{height} stride {stride} format 0x{drm_format:08X}, {} fds)",
                 fds.len()
             ));
+        }
+        if crate::vulkan::drm_to_vk_format(drm_format) == vk::Format::UNDEFINED {
+            self.webcam.failed = true;
+            return Err(format!("unsupported DRM format 0x{drm_format:08X}"));
         }
         let mut images = Vec::with_capacity(fds.len());
         for fd in fds {
             let frame = DmabufFrame {
                 width,
                 height,
-                drm_format: DRM_FORMAT_RG88,
+                drm_format,
                 modifier: 0,
                 y_invert: false,
                 planes: vec![DmabufPlane { fd, stride, offset: 0, plane_index: 0 }],
@@ -1757,29 +1763,30 @@ impl OverlayGpu {
             }
         }
         let n = images.len();
+        self.webcam.cursor = FrameCursor::new(n);
         self.webcam.images = images;
-        println!("[webcam] imported {n} YUYV buffers");
+        println!("[webcam] imported {n} {} buffers", argus::fourcc_label(drm_format));
         Ok(())
     }
 
-    /// Make `index` the buffer the next webcam patch samples. The previous
-    /// index is retired and must not be queued again until
-    /// `flush_webcam_retire`, which runs after the fence of the draw that
-    /// sampled it.
-    pub fn note_webcam_frame(&mut self, index: u32) -> bool {
+    /// Make `index` the buffer the next webcam patch samples. A stale Argus
+    /// stamp clears the current index instead. The previous index, when it
+    /// differs, waits for `flush_webcam_retire` after the fence of the draw
+    /// that sampled it. A released index was not sampled.
+    pub fn note_webcam_frame(&mut self, index: u32, ts_ns: u64) -> FrameNote {
         if self.webcam.drop_pending || self.webcam.failed {
+            return FrameNote::Release { log: false };
+        }
+        self.webcam.cursor.note(index, ts_ns, crate::monotonic_ns())
+    }
+
+    /// A silent Argus stamp older than 500 ms drops the current index.
+    /// The imports stay. A zero stamp, which is every USB frame, does not.
+    pub fn expire_webcam_frame(&mut self) -> bool {
+        if self.webcam.drop_pending {
             return false;
         }
-        let index_us = index as usize;
-        if index_us >= self.webcam.images.len() {
-            return false;
-        }
-        if let Some(prev) = self.webcam.current.replace(index_us) {
-            if prev != index_us {
-                self.webcam.retire.push(prev as u32);
-            }
-        }
-        true
+        self.webcam.cursor.expire(crate::monotonic_ns())
     }
 
     pub fn requeue_webcam(&self, index: u32) {
@@ -1794,7 +1801,7 @@ impl OverlayGpu {
     /// those regions on the tile they already show.
     pub fn begin_webcam_yield(&mut self) -> Vec<(u32, u32)> {
         self.webcam.drop_pending = true;
-        self.webcam.current = None;
+        self.webcam.cursor.current = None;
         self.patches.cancel_webcam_jobs()
     }
 
@@ -1808,8 +1815,7 @@ impl OverlayGpu {
                 vk.destroy_dmabuf_import(image);
             }
             self.webcam.images.clear();
-            self.webcam.current = None;
-            self.webcam.retire.clear();
+            self.webcam.cursor = FrameCursor::new(0);
             self.webcam.drop_pending = false;
             self.webcam.failed = false;
             if let Some(tx) = &self.webcam.requeue {
@@ -1818,7 +1824,7 @@ impl OverlayGpu {
             return;
         }
         let Some(tx) = &self.webcam.requeue else { return };
-        for index in self.webcam.retire.drain(..) {
+        for index in self.webcam.cursor.retire.drain(..) {
             if tx.send(index).is_err() {
                 break;
             }
@@ -3010,16 +3016,20 @@ impl CaptureSource {
 /// session is hidden and `tick_avatar` is not running.
 fn take_webcam_msg(avatar: &mut Option<AvatarActor>, gpu: &mut OverlayGpu, vk: &VulkanContext, msg: WebcamMsg) {
     match msg {
-        WebcamMsg::Started { width, height, stride, fds } => {
-            if let Err(e) = gpu.adopt_webcam(vk, width, height, stride, fds) {
+        WebcamMsg::Started { width, height, stride, drm_format, fds } => {
+            if let Err(e) = gpu.adopt_webcam(vk, width, height, stride, drm_format, fds) {
                 eprintln!("[webcam] import failed: {e} — avatar keeps sampling the desktop");
             }
         }
-        WebcamMsg::Frame(index) => {
-            if !gpu.note_webcam_frame(index) {
+        WebcamMsg::Frame { index, seq: _, ts_ns } => match gpu.note_webcam_frame(index, ts_ns) {
+            FrameNote::Held => {}
+            FrameNote::Release { log } => {
+                if log {
+                    eprintln!("{}", argus::ARGUS_STALL_LINE);
+                }
                 gpu.requeue_webcam(index);
             }
-        }
+        },
         WebcamMsg::Yielded => {
             let pending = gpu.begin_webcam_yield();
             if let Some(avatar) = avatar.as_mut() {
@@ -3426,15 +3436,7 @@ pub fn run(
             capture_wake.clone(),
             requeue_rx,
         ),
-        CameraChoice::Argus => {
-            eprintln!("{}", argus_not_built_line());
-            webcam_dmabuf::spawn(
-                webcam_dmabuf::device_path(),
-                capture_enabled.clone(),
-                capture_wake.clone(),
-                requeue_rx,
-            )
-        }
+        CameraChoice::Argus => argus::spawn(capture_enabled.clone(), capture_wake.clone(), requeue_rx),
     };
 
     let (projected, projected_bytes) = pipeline.projected_buffer();
@@ -3631,6 +3633,9 @@ pub fn run(
             }
             while let Ok(msg) = webcam_rx.try_recv() {
                 take_webcam_msg(avatar, gpu, vk, msg);
+            }
+            if gpu.expire_webcam_frame() {
+                eprintln!("{}", argus::ARGUS_STALL_LINE);
             }
             let avatar_due = last_avatar.elapsed() >= AVATAR_TICK;
             if avatar_due {

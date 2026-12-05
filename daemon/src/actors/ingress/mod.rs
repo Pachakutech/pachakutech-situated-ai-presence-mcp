@@ -11,6 +11,7 @@
 //!   Uses GBM-allocated dmabufs that the compositor copies frames into —
 //!   one GPU-to-GPU copy, no CPU readback.
 
+pub mod argus;
 pub mod screen_dmabuf;
 pub mod screen_wlr;
 pub mod webcam_dmabuf;
@@ -38,17 +39,11 @@ pub fn camera_choice(value: Option<&str>) -> CameraChoice {
 }
 
 /// Unset, empty, `"v4l2"`, and `"argus"` are quiet. Any other string is one line.
-/// The Argus arm logs its own fallback when that peer is not built.
 pub fn camera_notice(value: Option<&str>) -> Option<String> {
     match value {
         None | Some("") | Some("v4l2") | Some("argus") => None,
         Some(other) => Some(format!("[webcam] PRESENCE_CAMERA={other}; the camera stays v4l2")),
     }
-}
-
-/// Until the Argus peer exists, that choice still opens the V4L2 camera.
-pub fn argus_not_built_line() -> &'static str {
-    "[webcam] argus peer is not built yet; using v4l2"
 }
 
 /// One decoded frame from any SHM capture source: RGBA8, top-left origin.
@@ -278,7 +273,6 @@ mod tests {
             camera_notice(Some("other")).as_deref(),
             Some("[webcam] PRESENCE_CAMERA=other; the camera stays v4l2")
         );
-        assert_eq!(argus_not_built_line(), "[webcam] argus peer is not built yet; using v4l2");
     }
 
     #[test]
@@ -289,8 +283,11 @@ mod tests {
         let arm = &overlay[start..start + end];
         assert!(arm.contains("CameraChoice::V4l2"));
         assert!(arm.contains("CameraChoice::Argus"));
-        assert!(arm.contains("argus_not_built_line()"));
-        assert_eq!(arm.matches("webcam_dmabuf::spawn").count(), 2);
+        assert!(!arm.contains("argus_not_built_line"));
+        assert_eq!(arm.matches("webcam_dmabuf::spawn").count(), 1);
+        assert_eq!(arm.matches("argus::spawn").count(), 1);
+        assert_eq!(arm.matches("webcam_dmabuf::device_path").count(), 1);
         assert!(!arm.contains("webcam_v4l2"));
+        assert!(!arm.contains("#[cfg"));
     }
 }

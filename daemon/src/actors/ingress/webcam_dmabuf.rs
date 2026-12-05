@@ -208,9 +208,14 @@ pub enum WebcamMsg {
         width: u32,
         height: u32,
         stride: u32,
+        drm_format: u32,
         fds: Vec<OwnedFd>,
     },
-    Frame(u32),
+    Frame {
+        index: u32,
+        seq: u32,
+        ts_ns: u64,
+    },
     Yielded,
 }
 
@@ -485,6 +490,7 @@ fn run(
             width: camera.width,
             height: camera.height,
             stride: camera.stride,
+            drm_format: super::DRM_FORMAT_RG88,
             fds: std::mem::take(&mut camera.fds),
         };
         if tx.send(msg).is_err() {
@@ -593,7 +599,7 @@ fn pump(
         }
 
         match camera.dqbuf() {
-            Ok(Some(index)) => match tx.try_send(WebcamMsg::Frame(index)) {
+            Ok(Some(index)) => match tx.try_send(WebcamMsg::Frame { index, seq: 0, ts_ns: 0 }) {
                 Ok(()) => {
                     held.insert(index);
                 }

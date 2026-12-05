@@ -92,6 +92,12 @@ PRESENCE_DAEMON_BIN=daemon/target/aarch64-unknown-linux-gnu/release/presence-dae
 
 The staged file is `native/linux-aarch64/presence-daemon`.
 
+`PRESENCE_CAMERA=argus` binds `argus.sock` beside `presence.sock`, or
+`PRESENCE_ARGUS_SOCKET` when that is set, and imports the peer's RGBA
+buffers. The peer sources are `jetson/presence-argus/`. They are compiled
+on the board. `npm run build:daemon` does not compile them. The USB
+default does not open the Argus socket.
+
 The speech and session variables have to be in the environment of the
 shell that then runs `presence daemon start`. They are listed in
 [`../docs/dev/debug_build.txt`](../docs/dev/debug_build.txt) and in

@@ -1,9 +1,10 @@
 #version 450
 // Copy one rectangle of an ingress image into an atlas tile. The images
 // never leave the GPU. Source 0 is the desktop (sampled RGBA, optional
-// y-invert). Source 1 is the webcam: YUYV stored as R8G8, so .r is Y and
+// y-invert). Source 1 is the webcam. YUYV is stored as R8G8, so .r is Y and
 // .g is U on even x and V on odd x. This camera reports quantization
-// default, which for YUYV is limited-range BT.601. Desktop rectangles fill
+// default, which for YUYV is limited-range BT.601. When `rgba` is set the
+// webcam is already linear RGBA and that conversion is skipped. Desktop rectangles fill
 // the tile. A webcam rectangle is copied with a uniform fit and no upscale,
 // anchored at the tile origin; texels outside that content are left alone.
 // Tile layout matches daemon/src/avatar/appearance.rs: 16 columns, 2 pages, 64px tiles.
@@ -24,6 +25,7 @@ layout(push_constant) uniform PC {
     float source;       // 0 desktop, 1 webcam
     float content_w;    // 0 = fill the tile. Webcam: texels written at the origin.
     float content_h;
+    float rgba;         // 1: webcam texels are linear RGBA. 0: YUYV.
 } pc;
 
 vec3 desktop_rgb(vec2 px) {
@@ -37,6 +39,9 @@ vec3 desktop_rgb(vec2 px) {
 
 vec3 webcam_rgb(vec2 px) {
     ivec2 p = ivec2(clamp(floor(px), vec2(0.0), pc.screen_size - vec2(1.0)));
+    if (pc.rgba > 0.5) {
+        return texelFetch(webcam_img, p, 0).rgb;
+    }
     float y = texelFetch(webcam_img, p, 0).r;
     int x_even = p.x & ~1;
     int x_odd = min(x_even + 1, int(pc.screen_size.x) - 1);

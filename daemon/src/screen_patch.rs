@@ -25,9 +25,12 @@ struct PatchPush {
     /// align a vec2 to 8 and the offsets would disagree. 0 means fill the tile.
     content_w: f32,
     content_h: f32,
+    /// 1 when the webcam image is linear RGBA. 0 keeps the YUYV conversion.
+    /// Offset 60, a scalar so it stays packed against `content_h`.
+    rgba: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<PatchPush>() == 60);
+const _: () = assert!(std::mem::size_of::<PatchPush>() == 64);
 
 pub struct CaptureView {
     pub image: vk::Image,
@@ -35,6 +38,8 @@ pub struct CaptureView {
     pub width: u32,
     pub height: u32,
     pub y_invert: bool,
+    /// ABGR8888 imports as R8G8B8A8. The patch shader samples `.rgb` and skips YUYV.
+    pub linear_rgba: bool,
 }
 
 struct OwnedImage {
@@ -393,6 +398,7 @@ impl ScreenPatches {
                 source: if job.source == SOURCE_WEBCAM { 1.0 } else { 0.0 },
                 content_w,
                 content_h,
+                rgba: if job.source == SOURCE_WEBCAM && capture.linear_rgba { 1.0 } else { 0.0 },
             };
             unsafe {
                 device.cmd_push_constants(
