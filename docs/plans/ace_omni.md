@@ -19,7 +19,7 @@ The implementation game plan is [`stage_for_ace.md`](stage_for_ace.md). Tickets,
 - Creates a natural path for multi-presence or multi-user scenarios later, because the stage is no longer limited to a 220–330 px layer-shell disc.
 
 **BYO Avatar specific benefits**
-- Restores and formalizes the original project intent of a pluggable avatar body while keeping the current default (the MakeHuman-derived Gaussian presence) as the polished, zero-config option that “just looks cool.”
+- Restores and formalizes the original project intent of a pluggable avatar body while keeping the current default (the MakeHuman-derived Gaussian presence) as the polished, zero-config option
 - Aligns directly with ACE’s existing custom-avatar / Avatar Configurator workflow (USD assets, Animation Graph variables, Audio2Face blendshape support).
 - Lets users or downstream agents supply their own rigged character (GLB/USD/VRM-style or ACE-compatible) without breaking the MCP contract or the heat/mark logic.
 - Separates “presence identity” from “rendering backend,” so the same spawn/highlight/speak tools work whether the body is the local Gaussian disc or an ACE-driven Omniverse character.
