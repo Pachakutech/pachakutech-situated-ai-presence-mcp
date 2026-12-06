@@ -4,7 +4,7 @@ The implementation game plan is [`greet_the_jetsons.md`](greet_the_jetsons.md). 
 
 ## Why Jetson
 
-Presence already matches how Jetson is meant to be used: zero-copy buffers, GPU-resident work, async perception, and a thin agent-facing contract. Integrating JetPack does not change the MCP tools or the Unix-socket protocol. It adds a high-performance edge target and forces cleaner seams around ingress and perception—seams that every other platform will reuse later.
+Presence already matches how Jetson is meant to be used: zero-copy buffers, GPU-resident work, async perception, and a thin agent-facing contract. Integrating JetPack does not change the MCP tools or the Unix-socket protocol. It adds a high-performance edge target and forces cleaner seams around ingress and perception—seams that every other platform will reuse later. How a phone or a Mac would reuse them is [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md).
 
 ## Benefits
 Jetson is a strong reason to treat the blackboard as a multi-producer substrate — some producers in-process (V4L2/Argus, VPI), some optional out-of-process (TensorRT helper, DeepStream) — all posting the same channel shapes over a narrow socket (or shared-memory + socket control), never shipping the frame.

@@ -2,7 +2,7 @@
 
 29 November 2026. Not started. Revised the same day after [`review_stage_for_ace_and_greet_the_jetsons.md`](review_stage_for_ace_and_greet_the_jetsons.md) Part 2, and again on 4 December 2026 after that review's addendum. The why and the phase order are [`meet_the_jetsons.md`](meet_the_jetsons.md). This file is the sequence of tickets. Each one names the functions that already exist, the environment variable that selects the new path, the message that must stay coherent, and the commit that lands it.
 
-Desktop x86_64 under Hyprland stays the primary machine. A Jetson is the first new body. The MCP tools, the three sockets, and `queryScreenText`'s keys stay as they are through every ticket here.
+Desktop x86_64 under Hyprland stays the primary machine. A Jetson is the first new body. The MCP tools, the three sockets, and `queryScreenText`'s keys stay as they are through every ticket here. Phones and Macs are [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md). G1's directory follows arch alone, and that note is where a platform-aware directory is named. This plan does not stage those targets.
 
 ## From the 29 November review
 
@@ -432,7 +432,7 @@ A GNOME shell, a portal backend, and a DRM present, until the table says the boa
 
 ## G6 — A perception peer, when a model wants one
 
-DeepStream, or a Platform Services graph, can wait. When it is written, it is a peer. It posts a `WordColumns` (or boxes that the G3 mapper already turns into one) through the same `publish` rules: equal columns, capture pixels, confidence on the 0–100 scale, the 40-character cap. It does not open `presence.sock`, it does not spawn a presence, and it does not own the layer-shell surface. The same peer is where `libpresence_trt.so` moves when a G3 death leaves a backtrace frame in that library or in CUDA from `trt_open` or `trt_infer`. The board table records that death once. A later upload may take the overlay's dmabuf into CUDA from this peer. No commit title until the model and the socket it writes are named.
+The desktop size bar and the compute budget for this peer are [`perception_peer.md`](perception_peer.md). DeepStream, or a Platform Services graph, can wait. When it is written, it is a peer. It posts a `WordColumns` (or boxes that the G3 mapper already turns into one) through the same `publish` rules: equal columns, capture pixels, confidence on the 0–100 scale, the 40-character cap. It does not open `presence.sock`, it does not spawn a presence, and it does not own the layer-shell surface. The same peer is where `libpresence_trt.so` moves when a G3 death leaves a backtrace frame in that library or in CUDA from `trt_open` or `trt_infer`. The board table records that death once. A later upload may take the overlay's dmabuf into CUDA from this peer. No commit title until the model and the socket it writes are named.
 
 ---
 
