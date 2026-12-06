@@ -39,9 +39,10 @@ The compute shaders are
   cold cell. A visible mark is stamped hot.
 - `src/screen_text.rs` — perceptual memory of the words on the glass.
   Its own thread takes one reused shared-memory screencopy, runs
-  Tesseract, and posts one column message. The present thread does not
-  wait. `queryScreenText` returns the latest message. The book is
-  cleared when the session is hidden.
+  Tesseract, or TensorRT when `PRESENCE_SCREEN_TEXT=trt`, and posts
+  one column message. The present thread does not wait.
+  `queryScreenText` returns the latest message. The book is cleared
+  when the session is hidden.
 - `src/speech/` — Piper and Rhubarb. The model path and the rhubarb
   binary are environment variables copied at start. See the situated
   presence note for the names and for what the mouth does when the GLB
@@ -91,6 +92,13 @@ PRESENCE_DAEMON_BIN=daemon/target/aarch64-unknown-linux-gnu/release/presence-dae
 ```
 
 The staged file is `native/linux-aarch64/presence-daemon`.
+
+`PRESENCE_SCREEN_TEXT=trt` reads the captured frame through TensorRT.
+The daemon dlopens `libpresence_trt.so`, or `PRESENCE_TRT_LIB` when
+that is set. The engine file is `PRESENCE_TRT_ENGINE` and the alphabet
+is `PRESENCE_TRT_ALPHABET`. Sources are `jetson/presence-trt/`, compiled
+on the board. `npm run build:daemon` does not compile them. A missing
+library stays on Tesseract. The daemon does not dlopen `libnvinfer`.
 
 `PRESENCE_CAMERA=argus` binds `argus.sock` beside `presence.sock`, or
 `PRESENCE_ARGUS_SOCKET` when that is set, and imports the peer's RGBA
