@@ -20,7 +20,8 @@ Every 33 ms, while she is on screen, the record holds five things:
 - **Seat.** The layer origin, two integers, chosen from the heat grid.
   The disc is 220 pixels on a side.
 
-What leaves the CPU is that pose already multiplied out. One hundred
+What leaves the CPU for the layer-shell body is that pose already
+multiplied out. One hundred
 and eighty-one skin matrices, one 4×4 per joint, plus a morph weight.
 `avatar_expand.comp` rebuilds every Gaussian on its deformed triangle
 and stores a finished splat. The projection shader draws those splats.
@@ -81,6 +82,53 @@ quaternion `Rx(π)`, and a focal length of `1.55` times the layer edge.
 The look height is the upper chest of the seated figure. The disc
 center is that height, and the aim reads from the disc center. Both
 are applied when the finished splats are drawn.
+
+## What a stage reads
+
+`PRESENCE_STAGE=1` or `json` publishes the same attention on
+`stage.sock`, without the 181 matrices. Unset or empty, the socket is
+not bound and the daemon writes no stage line. The path is
+`PRESENCE_STAGE_SOCKET`, or `stage.sock` beside `presence.sock`. It is
+`SOCK_SEQPACKET`, mode `0600`. A datagram is one JSON object. Bytes a
+peer writes are discarded. `presence doctor` prints the path and does
+not connect. The sockets as a set are
+[`architecture.md`](architecture.md).
+
+`PSTG` is one heat observation, at most ten times a second. The gate is
+100 ms. The line carries `sampledNs` (`CLOCK_MONOTONIC` on this host),
+`ttlMs` 8000, the screen size, the heat grid (`cols`, `rows`,
+`cellPx`, `values`), up to three aim marks, the seat (`x`, `y`,
+`edge`, and `u`, `v` across the screen), the aim box, `talking`,
+`gestureTheta`, `gestureYaw`, and `presenceId`. A hidden snapshot
+keeps the screen size and sends an empty grid, an empty mark list, and
+a null aim. The heat is the grid from the present fence, so it is
+already a frame or two behind the marks stamped into it.
+
+`PSTF` is one mouth clip, written when a clip starts and when it ends.
+It carries `playheadOriginNs` on the same clock, `latencyNs`,
+`durationS`, `fadeS` 0.06, and the cues. Jaw on a cue is the 0–1
+weight of that cue's shape letter, the weight the desktop mouth
+already uses. An ended clip has no cues and a duration of 0. The fade
+blends the opening of a cue. It does not hold the jaw open past the
+clip.
+
+`gestureTheta` and `gestureYaw` are the `Point` clip's screen compass.
+They are stored. They are not a bone rotation for an ACE rig. That
+compass belongs to this MakeHuman skeleton, and the ACE biped's joint
+names are a different list. The 181 skin matrices stay in
+`prepare_skin` and on the expand path above.
+
+The peer is `omniverse/presence-stage/snapshot.py`. It keeps the newest
+`PSTG` and the newest `PSTF` and moves a screen plane, the heat
+texture, up to three mark quads, `/World/LookAtTarget`, and
+`/World/Seat`. `PRESENCE_ACE_USD` payloads `/World/Avatar`. The daemon
+does not read that variable. Talking and jaw are written to an
+Animation Graph only when the operator names the SkelRoot and the two
+variable names. With no graph, the plane and the markers still move.
+The Gaussian on the layer shell remains the desktop body. A map of
+these joints onto the ACE biped, and Audio2Face, are later tickets.
+The record of the tickets is
+[`plans/stage_for_ace.md`](plans/stage_for_ace.md).
 
 ## What crosses on each tick
 

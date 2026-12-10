@@ -40,6 +40,7 @@ layer shell live more naturally in a long-running process. The split is:
         │
         ├── command.sock     the person's confirm, notes, docmap, ledger
         ├── sidecar.sock     drafts from the local model
+        ├── stage.sock       heat, marks, seat, aim, mouth clip, when the stage is on
         ▼
  GPU: screencopy of the output, webcam, avatar expand,
       depth-tested discs on a layer-shell surface
@@ -86,13 +87,15 @@ the daemon holds.
 ## Sockets and tiers
 
 The daemon binds three mode `0600` Unix sockets under
-`$XDG_RUNTIME_DIR/pachakutech/` unless an override is set.
+`$XDG_RUNTIME_DIR/pachakutech/` unless an override is set. A fourth,
+`stage.sock`, is bound only when `PRESENCE_STAGE` is `1` or `json`.
 
 | Socket | Env | Tier | Who writes it |
 |---|---|---|---|
 | `presence.sock` | `PRESENCE_DAEMON_SOCKET` | T2 | MCP binding, CLI body commands, the bridge |
 | `command.sock` | `PRESENCE_COMMAND_SOCKET` | T1 | `tour-start`, `ask`, `note`, `docmap`, `ledger` |
 | `sidecar.sock` | `PRESENCE_SIDECAR_SOCKET` | T3 | `presence sidecar` jobs |
+| `stage.sock` | `PRESENCE_STAGE_SOCKET` | — | The daemon, `PSTG` and `PSTF` datagrams. The peer's bytes are discarded |
 
 `sidecar-jobs.sock` (`PRESENCE_SIDECAR_JOBS`) is bound by
 `sidecar listen`, not by the daemon. The bridge writes one compile line

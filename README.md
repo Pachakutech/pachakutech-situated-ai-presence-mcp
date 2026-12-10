@@ -31,16 +31,16 @@ on the glass, the heat cells, the pose &c:
 | Channel                  | Typical Rate                                                      | Primary Producer                                                       | Primary Consumer(s)                                                                           | Coherence Unit                                           | 
 |--------------------------|-------------------------------------------------------------------|------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|----------------------------------------------------------|
 | OCR / Screen-Text        | ~2.5 s                                                            | Tesseract worker                                                       | Locate, tours                                                                                 | One full capture                                         |
-| UI Heatmap               | ~10 Hz                                                            | Capture + placement                                                    | Seat selection. An Omniverse stage is planned                                                 | Heat grid + stamps                                       | 
-| Avatar Pose              | 30 Hz                                                             | Pose tick / control surface                                            | Expansion. An ACE adapter is planned                                                          | Pose record                                              |
+| UI Heatmap               | ~10 Hz                                                            | Capture + placement                                                    | Seat selection. `PSTG` on `stage.sock` when `PRESENCE_STAGE` is on                            | Heat grid + stamps                                       | 
+| Avatar Pose              | 30 Hz                                                             | Pose tick / control surface                                            | Expansion. The stage carries the gesture angles and the mouth clip, not the 181 matrices     | Pose record                                              |
 | Presence Expansion       | 30 Hz                                                             | avatar_expand.comp                                                     | Projection                                                                                    | Finished splat cloud                                     |
 | Gaussian Splatting       | Present rate                                                      | Projection + raster                                                    | Compositor / output                                                                           | Projected discs                                          |
 | Camera Ego Pose          | TBD (planned)                                                     | Tracking / webcam                                                      | Aim, 3D projection, stage                                                                     | Pose + intrinsics                                        |
 | **Supporting Channels**  |                                                                   |                                                                        |                                                                                               |                                                          |
 | Screen Capture / Ingress | ~10 Hz. A dma-buf stays on the GPU when the device can import one | Compositor screencopy (`zwlr_screencopy`, optional dma-buf import)     | Heatmap, appearance sampling, OCR worker. Jetson and an Omniverse texture are planned        | One full frame                                                                           |
 | Webcam Ingress           | Camera native rate (often 15–30 Hz)                               | V4L2 / dma-buf webcam path                                             | Face-region appearance, future ego-pose / attention, Jetson vision or face pipelines          | One camera frame + timestamp                             |
-| Voice / Speech Bundle    | Asynchronous (posts on completion; typically seconds)             | Piper + Rhubarb pipeline (out-of-process)                              | Pose tick (jaw / viseme), audio playback, future ACE Audio2Face                               | Complete utterance bundle (audio + cues + face track)    |
-| Mark / Highlight State   | Event-driven (on highlight / locate / tour commands) + fade timer | Highlight / locate / tour logic                                        | Heatmap (hot stamps), gesture aim, tint layer. Omniverse annotations are planned              | Set of active rectangles + remaining duration + aim flag |
+| Voice / Speech Bundle    | Asynchronous (posts on completion; typically seconds)             | Piper + Rhubarb pipeline (out-of-process)                              | Pose tick (jaw), audio playback, and `PSTF` on the stage. Audio2Face is a later ticket        | Complete utterance bundle (audio + cues + face track)    |
+| Mark / Highlight State   | Event-driven (on highlight / locate / tour commands) + fade timer | Highlight / locate / tour logic                                        | Heatmap (hot stamps), gesture aim, tint layer, and up to three aim marks on `PSTG`           | Set of active rectangles + remaining duration + aim flag |
 
 Writers do not wait on one another. Each one leaves a finished buffer,
 and the next reader takes the latest complete copy. For the body, that
@@ -206,7 +206,8 @@ The CLI does not wrap that confirm. The walk that opens the window is
 ### How the default avatar is drawn
 
 The pose row of the blackboard is the control surface. It is the small
-record the daemon computes so the GPU can draw her. Every 33 ms, while
+record the daemon computes so the GPU can draw her, and, when the stage
+is on, the snapshot a second body reads. Every 33 ms, while
 she is on screen, that record holds five things:
 
 - **Breath.** Where she is in the idle clip.
@@ -249,7 +250,8 @@ to frame 20 and back, and the body yaws about two degrees.
 ![Presence Animation](docs/assets/trim-hollow.gif)
 
 A discussion regarding the byte layout of that pose — the 181 matrices,
-the push constant, the 96-byte splat — is in [`docs/control-surface.md`](docs/control-surface.md).
+the push constant, the 96-byte splat — and of the stage lines that
+carry the same attention without those matrices, is in [`docs/control-surface.md`](docs/control-surface.md).
 The corner rule and the camera are discussed in
 [`docs/situated-presence.md`](docs/situated-presence.md). Shader history
 is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
@@ -297,12 +299,15 @@ it is the packaging step, and it waits on a board. The concept is
 [`docs/plans/meet_the_jetsons.md`](docs/plans/meet_the_jetsons.md). The
 tickets are [`docs/plans/greet_the_jetsons.md`](docs/plans/greet_the_jetsons.md).
 
-Omniverse is a reader, not a second capture. A stage socket would
-publish the heat grid, the aim marks, and the mouth track, and a Kit
-script would draw them. The Gaussian on the layer shell stays the
-desktop body. Audio2Face, and an ACE skeleton, wait beyond that. The
+Omniverse is a reader, not a second capture. `PRESENCE_STAGE=1` or
+`json` binds `stage.sock` and publishes the heat grid, up to three aim
+marks, the seat, the aim box, and the mouth clip. The peer is
+`omniverse/presence-stage/snapshot.py`. The Gaussian on the layer shell
+stays the desktop body. The 181 joint matrices stay in the expand pass.
+Audio2Face, and a map onto an ACE skeleton, are later tickets. The
 concept is [`docs/plans/ace_omni.md`](docs/plans/ace_omni.md). The
 tickets are [`docs/plans/stage_for_ace.md`](docs/plans/stage_for_ace.md).
+The lines are in [`docs/control-surface.md`](docs/control-surface.md).
 
 ### Other seats
 
