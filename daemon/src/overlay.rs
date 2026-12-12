@@ -1929,12 +1929,12 @@ impl OverlayGpu {
         }
     }
 
-    pub fn draw(&mut self, vk: &VulkanContext) -> Result<(), String> {
+    pub fn draw(&mut self, vk: &VulkanContext, engine_frame: u64) -> Result<(), String> {
         unsafe { vk.device.wait_for_fences(&[self.in_flight], true, u64::MAX) }
             .map_err(|e| format!("overlay fence wait: {e:?}"))?;
         // The previous heat dispatch, if any, has finished. Copy the cells
         // out before this command buffer samples the desktop again.
-        self.heat.collect();
+        self.heat.collect(engine_frame);
 
         // The previous draw has completed. For the dmabuf path, retire
         // the old imported image now (it's safe to destroy).
@@ -3255,6 +3255,21 @@ fn tick_avatar(
     Ok(())
 }
 
+/// Last 64 `gpu.draw` durations. Writing one slot does not allocate.
+fn note_present(samples: &mut [f32; 64], n: &mut usize, i: &mut usize, logged: &mut Instant, ms: f32) {
+    samples[*i] = ms;
+    *i = (*i + 1) % samples.len();
+    if *n < samples.len() {
+        *n += 1;
+    }
+    if logged.elapsed() < Duration::from_secs(1) || *n == 0 {
+        return;
+    }
+    let filled = if *n < samples.len() { &samples[..*n] } else { &samples[..] };
+    eprintln!("{}", crate::screen_heat::present_line(filled));
+    *logged = Instant::now();
+}
+
 /// Combined Wayland + Unix-socket loop. One thread: pipeline is `!Send`.
 ///
 /// Spawns a capture thread that uses `wlr-screencopy` with dmabuf (preferred)
@@ -3442,12 +3457,25 @@ pub fn run(
         screen,
     )?;
     last_avatar = Instant::now();
+    let mut present_ms = [0f32; 64];
+    let mut present_n = 0usize;
+    let mut present_i = 0usize;
+    let mut present_at = Instant::now();
     let extent = overlay.extent();
     if extent.width == overlay.side() && extent.height == overlay.side() {
         let (bx, by) = overlay.bubble_pos();
         let (ow, oh) = overlay.output_size();
         gpu.set_lens_place(bx, by, ow, oh);
-        gpu.draw(vk)?;
+        let engine_frame = text_memory.glass().frame.load(Ordering::Relaxed);
+        let present_started = Instant::now();
+        gpu.draw(vk, engine_frame)?;
+        note_present(
+            &mut present_ms,
+            &mut present_n,
+            &mut present_i,
+            &mut present_at,
+            present_started.elapsed().as_secs_f32() * 1000.0,
+        );
     }
 
     let wl_fd = overlay.event_queue.as_fd().as_raw_fd();
@@ -3651,7 +3679,16 @@ pub fn run(
                 text_memory.glass().disc_y.store(by, Ordering::Relaxed);
                 text_memory.glass().disc_side.store(overlay.side() as i32, Ordering::Relaxed);
                 gpu.set_lens_place(bx, by, ow, oh);
-                gpu.draw(vk)?;
+                let engine_frame = text_memory.glass().frame.load(Ordering::Relaxed);
+                let present_started = Instant::now();
+                gpu.draw(vk, engine_frame)?;
+                note_present(
+                    &mut present_ms,
+                    &mut present_n,
+                    &mut present_i,
+                    &mut present_at,
+                    present_started.elapsed().as_secs_f32() * 1000.0,
+                );
                 if got || last_capture.elapsed() >= CAPTURE_INTERVAL {
                     last_capture = Instant::now();
                     text_memory.glass().frame.fetch_add(1, Ordering::Relaxed);

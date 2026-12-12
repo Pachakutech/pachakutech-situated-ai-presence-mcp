@@ -45,3 +45,4 @@ Thumbs.db
 core
 *.out
 *.log
+!daemon/testdata/heat_baseline.log

@@ -1,5 +1,7 @@
 //! Coarse heat grid from the desktop capture. The picture is sampled on the
-//! GPU. The CPU receives the cell heats only, after the present fence.
+//! GPU. After the present fence the CPU copies cell heats for placement, and
+//! reads luma, cb, and cr to count how many signatures changed. It does not
+//! write the mapped buffer.
 
 use crate::placement::{HeatGrid, OBSERVE_PX};
 use crate::screen_patch::CaptureView;
@@ -107,6 +109,11 @@ pub struct ScreenHeat {
     ready: Option<HeatGrid>,
     logged: bool,
     logged_fail: bool,
+    /// Previous collect's luma, cb, and cr. Empty until the first grid lands.
+    /// Not written back into the mapped buffer.
+    prev_cells: Vec<CellSample>,
+    prev_cols: u32,
+    prev_rows: u32,
 }
 
 impl ScreenHeat {
@@ -251,6 +258,9 @@ impl ScreenHeat {
             ready: None,
             logged: false,
             logged_fail: false,
+            prev_cells: Vec::new(),
+            prev_cols: 0,
+            prev_rows: 0,
         })
     }
 
@@ -269,13 +279,21 @@ impl ScreenHeat {
 
     /// Copy the grid the previous dispatch wrote. Call after the fence for
     /// that command buffer has signaled, and before the next dispatch.
-    pub fn collect(&mut self) {
+    /// `engine_frame` is `GlassStamp.frame` at this collect.
+    pub fn collect(&mut self, engine_frame: u64) {
         let Some(written) = self.written.take() else { return };
         let count = (written.cols * written.rows) as usize;
         let mut heat = Vec::with_capacity(count);
+        let mut cells = Vec::with_capacity(count);
         unsafe {
             for i in 0..count {
-                heat.push(*self.ptr.add(i * 4));
+                let base = self.ptr.add(i * 4);
+                heat.push(*base);
+                cells.push(CellSample {
+                    luma: *base.add(1),
+                    cb: *base.add(2),
+                    cr: *base.add(3),
+                });
             }
         }
         if !self.logged {
@@ -293,6 +311,14 @@ impl ScreenHeat {
             &written.marks,
             &[(written.mask_a, written.disc_a), (written.mask_b, written.disc_b)],
         );
+        let same_shape = self.prev_cols == written.cols && self.prev_rows == written.rows;
+        let prev = if same_shape { self.prev_cells.as_slice() } else { &[] };
+        let delta = sig_delta(prev, &cells, written.cols, written.rows);
+        let bytes = (written.cols as u64) * (written.rows as u64) * 16;
+        eprintln!("{}", heat_log_line(engine_frame, written.cols, written.rows, &delta, bytes));
+        self.prev_cells = cells;
+        self.prev_cols = written.cols;
+        self.prev_rows = written.rows;
         self.ready = Some(HeatGrid {
             cols: written.cols,
             rows: written.rows,
@@ -485,6 +511,119 @@ fn div_up(n: u32, d: u32) -> u32 {
     n.saturating_add(d - 1) / d.max(1)
 }
 
+/// One cell's signature. `cb` is the shader's crossing value plus 10, not chroma.
+#[derive(Clone, Copy)]
+struct CellSample {
+    luma: f32,
+    cb: f32,
+    cr: f32,
+}
+
+struct SigDelta {
+    measured: u32,
+    masked: u32,
+    sig_any: f32,
+    sig25: f32,
+    sig100: f32,
+    motion25: f32,
+    baseline: bool,
+}
+
+/// Diff two cell grids. An empty `prev`, or a different length, is a baseline:
+/// measured cells are counted and every fraction is 0.
+fn sig_delta(prev: &[CellSample], curr: &[CellSample], cols: u32, rows: u32) -> SigDelta {
+    let expect = (cols as usize).saturating_mul(rows as usize);
+    let mut measured = 0u32;
+    let mut masked = 0u32;
+    for cell in curr.iter().take(expect) {
+        if cell.luma < 0.0 {
+            masked += 1;
+        } else {
+            measured += 1;
+        }
+    }
+    let baseline = prev.is_empty() || prev.len() != curr.len() || curr.len() != expect;
+    if baseline || measured == 0 {
+        return SigDelta {
+            measured,
+            masked,
+            sig_any: 0.0,
+            sig25: 0.0,
+            sig100: 0.0,
+            motion25: 0.0,
+            baseline,
+        };
+    }
+    let mut any = 0u32;
+    let mut at25 = 0u32;
+    let mut at100 = 0u32;
+    let mut motion = 0u32;
+    for (before, cell) in prev.iter().zip(curr.iter()) {
+        if cell.luma < 0.0 {
+            continue;
+        }
+        if before.cb > 5.0 && cell.cb > 5.0 {
+            let structure = ((cell.cb - before.cb).abs() * 12.0).min(1.0);
+            if structure > 0.0 {
+                any += 1;
+            }
+            if structure >= 0.25 {
+                at25 += 1;
+            }
+            if structure >= 1.0 {
+                at100 += 1;
+            }
+        }
+        if before.luma >= 0.0 {
+            let moved = (((cell.luma - before.luma).abs() + (cell.cr - before.cr).abs()) * 1.5).min(1.0);
+            if moved >= 0.25 {
+                motion += 1;
+            }
+        }
+    }
+    let denom = measured as f32;
+    SigDelta {
+        measured,
+        masked,
+        sig_any: any as f32 / denom,
+        sig25: at25 as f32 / denom,
+        sig100: at100 as f32 / denom,
+        motion25: motion as f32 / denom,
+        baseline: false,
+    }
+}
+
+fn heat_log_line(engine_frame: u64, cols: u32, rows: u32, delta: &SigDelta, bytes: u64) -> String {
+    format!(
+        "[heat] frame={engine_frame} cols={cols} rows={rows} measured={} masked={} sig_any={:.4} sig25={:.4} sig100={:.4} motion25={:.4} bytes={bytes} baseline={}",
+        delta.measured,
+        delta.masked,
+        delta.sig_any,
+        delta.sig25,
+        delta.sig100,
+        delta.motion25,
+        if delta.baseline { 1 } else { 0 },
+    )
+}
+
+/// Nearest rank on a copy. Index for fraction `p` is `floor(p * (n - 1))`.
+pub(crate) fn present_line(samples_ms: &[f32]) -> String {
+    let n = samples_ms.len();
+    if n == 0 {
+        return "[present] n=0 p50_ms=0.0 p99_ms=0.0".to_string();
+    }
+    let mut sorted = samples_ms.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p50 = sorted[rank_index(n, 0.50)];
+    let p99 = sorted[rank_index(n, 0.99)];
+    format!("[present] n={n} p50_ms={p50:.1} p99_ms={p99:.1}")
+}
+
+fn rank_index(n: usize, p: f64) -> usize {
+    let index = (p * (n - 1) as f64).floor() as usize;
+    index.min(n - 1)
+}
+
 /// Distance from a point to a rect. 0 when the point is inside. A width of
 /// 1 or less is no rect, matching the shader.
 fn rect_outset(px: f32, py: f32, r: [f32; 4]) -> f32 {
@@ -619,6 +758,86 @@ mod tests {
         stamp_visible_marks(&mut heat, 4, 4, 40, &marks, &[((0, 0), 80)]);
         assert_eq!(heat[0], 0.0);
         assert_eq!(heat[2 * 4 + 2], W_MARK_HOT);
+    }
+
+    fn cell(luma: f32, cb: f32, cr: f32) -> CellSample {
+        CellSample { luma, cb, cr }
+    }
+
+    #[test]
+    fn hp0_sig_delta_on_a_two_cell_pair() {
+        let step = 0.25f32 / 12.0;
+        let prev = [cell(0.4, 6.0, 0.0), cell(-1.0, 0.0, 0.0)];
+        let curr = [cell(0.4, 6.0 + step, 0.0), cell(-1.0, 0.0, 0.0)];
+        let quarter = sig_delta(&prev, &curr, 2, 1);
+        assert!(!quarter.baseline);
+        assert_eq!(quarter.measured, 1);
+        assert_eq!(quarter.masked, 1);
+        assert!((quarter.sig_any - 1.0).abs() < 1e-5, "sig_any {}", quarter.sig_any);
+        assert!((quarter.sig25 - 1.0).abs() < 1e-5, "sig25 {}", quarter.sig25);
+        assert_eq!(quarter.sig100, 0.0);
+        assert_eq!(quarter.motion25, 0.0);
+
+        let full = 1.0f32 / 12.0;
+        let prev_full = [cell(0.4, 6.0, 0.0), cell(0.4, 6.0, 0.0)];
+        let curr_full = [cell(0.4, 6.0 + full, 0.0), cell(0.4, 6.0, 0.0)];
+        let hundred = sig_delta(&prev_full, &curr_full, 2, 1);
+        assert_eq!(hundred.measured, 2);
+        assert_eq!(hundred.masked, 0);
+        assert!((hundred.sig100 - 0.5).abs() < 1e-5, "sig100 {}", hundred.sig100);
+        assert!((hundred.sig25 - 0.5).abs() < 1e-5, "sig25 {}", hundred.sig25);
+
+        let baseline = sig_delta(&[], &curr_full, 2, 1);
+        assert!(baseline.baseline);
+        assert_eq!(baseline.measured, 2);
+        assert_eq!(baseline.sig_any, 0.0);
+        assert_eq!(baseline.sig25, 0.0);
+        assert_eq!(baseline.sig100, 0.0);
+        assert_eq!(baseline.motion25, 0.0);
+
+        let dark = [cell(-1.0, 0.0, 0.0), cell(-1.0, 0.0, 0.0)];
+        let none = sig_delta(&dark, &dark, 2, 1);
+        assert!(!none.baseline);
+        assert_eq!(none.measured, 0);
+        assert_eq!(none.masked, 2);
+        assert_eq!(none.sig25, 0.0);
+        assert_eq!(none.sig_any, 0.0);
+        assert_eq!(none.motion25, 0.0);
+
+        let moved = [cell(1.4, 6.0, 0.0), cell(-1.0, 0.0, 0.0)];
+        let motion = sig_delta(&prev, &moved, 2, 1);
+        assert!((motion.motion25 - 1.0).abs() < 1e-5, "motion25 {}", motion.motion25);
+        assert_eq!(motion.sig_any, 0.0);
+
+        let shorter = [cell(0.4, 6.0, 0.0)];
+        let resized = sig_delta(&shorter, &curr_full, 2, 1);
+        assert!(resized.baseline);
+        assert_eq!(resized.measured, 2);
+        assert_eq!(resized.sig25, 0.0);
+    }
+
+    #[test]
+    fn hp0_heat_and_present_lines() {
+        let delta = SigDelta {
+            measured: 1296,
+            masked: 0,
+            sig_any: 0.5,
+            sig25: 0.25,
+            sig100: 1.0,
+            motion25: 0.0,
+            baseline: false,
+        };
+        assert_eq!(
+            heat_log_line(9, 48, 27, &delta, 20736),
+            "[heat] frame=9 cols=48 rows=27 measured=1296 masked=0 sig_any=0.5000 sig25=0.2500 sig100=1.0000 motion25=0.0000 bytes=20736 baseline=0",
+        );
+        let first = SigDelta { baseline: true, sig_any: 0.0, sig25: 0.0, sig100: 0.0, motion25: 0.0, ..delta };
+        assert!(heat_log_line(1, 48, 27, &first, 20736).ends_with("baseline=1"));
+
+        assert_eq!(present_line(&[]), "[present] n=0 p50_ms=0.0 p99_ms=0.0");
+        assert_eq!(present_line(&[4.0]), "[present] n=1 p50_ms=4.0 p99_ms=4.0");
+        let samples: Vec<f32> = (0..64).rev().map(|i| i as f32).collect();
+        assert_eq!(present_line(&samples), "[present] n=64 p50_ms=31.0 p99_ms=62.0");
     }
 }
 

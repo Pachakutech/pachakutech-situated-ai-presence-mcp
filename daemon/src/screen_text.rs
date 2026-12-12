@@ -223,6 +223,10 @@ fn write_ppm(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> st
     file.write_all(&rgb)
 }
 
+fn pass_log_line(words: usize, ms: u128, engine_frame: u64, w: u32, h: u32) -> String {
+    format!("[screen-text] pass words={words} ms={ms} engine_frame={engine_frame} w={w} h={h}")
+}
+
 fn ocr_frame(frame: &IngressFrame, dir: &std::path::Path) -> Result<Reading, String> {
     let ppm = dir.join("frame.ppm");
     let base = dir.join("frame");
@@ -319,8 +323,11 @@ pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>) {
                     reading.worked = started.elapsed();
                     let n = reading.text.len();
                     let ms = reading.worked.as_millis();
+                    let w = reading.width;
+                    let h = reading.height;
                     if memory.publish(reading) {
                         eprintln!("[screen-text] {n} words in {ms}ms (engine frame {engine_frame})");
+                        eprintln!("{}", pass_log_line(n, ms, engine_frame, w, h));
                     }
                 }
                 Err(error) => {
@@ -339,6 +346,16 @@ pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hp0_pass_log_line_joins_the_existing_sentence() {
+        assert_eq!(
+            pass_log_line(12, 2700, 4, 1920, 1080),
+            "[screen-text] pass words=12 ms=2700 engine_frame=4 w=1920 h=1080",
+        );
+        let src = include_str!("screen_text.rs");
+        assert!(src.contains("[screen-text] {n} words in {ms}ms (engine frame {engine_frame})"));
+    }
 
     #[test]
     fn a_quoted_token_stays_one_word() {

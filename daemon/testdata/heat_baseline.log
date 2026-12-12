@@ -1,0 +1,19 @@
+# heat n=2
+# sig_any median=0.1000 p95=0.1000
+# sig25 median=0.0500 p95=0.0500
+# sig100 median=0.0000 p95=0.0000
+# motion25 median=0.3000 p95=0.3000
+# ocr n=2 median_ms=100 p95_ms=100
+# present n=2 p50_ms=1.5 p99_ms=4.0
+[placement] heat grid 48x27 cell 40px
+[heat] frame=1 cols=48 rows=27 measured=1200 masked=96 sig_any=0.9999 sig25=0.9999 sig100=0.9999 motion25=0.9999 bytes=20736 baseline=1
+[heat] frame=3 cols=48 rows=27 measured=1200 masked=96 sig_any=0.2000 sig25=0.0800 sig100=0.0100 motion25=0.4000 bytes=20736 baseline=0
+[heat] frame=2 cols=48 rows=27 measured=1200 masked=96 sig_any=0.1000 sig25=0.0500 sig100=0.0000 motion25=0.3000 bytes=20736 baseline=0
+[screen-text] 99 words in 9999ms (engine frame 1)
+[screen-text] capture returned no frame
+[screen-text] 4 words in 400ms (engine frame 3)
+[screen-text] pass words=4 ms=400 engine_frame=3 w=1920 h=1080
+[screen-text] 12 words in 100ms (engine frame 2)
+[screen-text] pass words=12 ms=100 engine_frame=2 w=1920 h=1080
+[present] n=64 p50_ms=3.5 p99_ms=9.0
+[present] n=30 p50_ms=1.5 p99_ms=4.0
