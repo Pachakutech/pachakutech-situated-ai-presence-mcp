@@ -2,6 +2,8 @@
 
 *Draft plan, written against `daemon/` on `master` (screen_heat.rs, shaders/screen_heat.comp, screen_text.rs, overlay.rs, placement.rs). Facts read from the code are marked **[code]**. Everything else is proposal. This plan stops before any Vulkan inference work; that is a later plan (section 9).*
 
+**Implementation of the first four steps** is `heat_shared_impl.md`. The crossing signature is already in `cells[id].cb` as `sig + 10`. Those tickets measure that channel and, once the numbers say a quiet page stays quiet, skip a clean frame. They do not add a second buffer, and they do not add columns to `queryScreenText`. **P4 and P5** are `heat_pictures_impl.md`. That note answers the atlas check in section 5: the appearance atlas is not a crop source. Section 9 stays here.
+
 ## 1. Goal
 
 Make the heat shader the one place that decides **which parts of the screen changed and what kind of content they hold**. Every screen-reading actor then asks that question of the heat grid instead of re-reading the whole frame:
@@ -134,7 +136,7 @@ The P0 instrumentation is not only a go/no-go check. It is the **measuring instr
 1. **Before:** with P0 in place and the whole-frame path still the default, record a baseline over the same recorded sessions used for acceptance (reading, coding, browsing, scrolling, video, plus a few hours of ordinary use). Save the raw logs and the session list.
 2. **Change:** land P1 to P3 (and P4/P5 when they exist) behind the environment switch.
 3. **After:** replay or repeat the same sessions with the new path on, using the **same instrumentation, thresholds and machine**. Record the whole-frame path again in the same run as a control, so drift in the machine or the sessions is visible.
-4. **Report:** generate it from the logs with a script kept in the repo (`scripts/` or `docs/dev/`), not by hand, so it can be rerun after later changes (the Vulkan step in section 9 reuses it).
+4. **Report:** generate it from the logs with a script kept in the repo (`scripts/heat_baseline.py`), not by hand, so it can be rerun after later changes (the Vulkan step in section 9 reuses it). Append each run to `docs/plans/heat_session_record.md`. The raw log stays out of the repo.
 
 **Report contents** (per session type and overall; median and p95 unless stated)
 | Area | Measures |
