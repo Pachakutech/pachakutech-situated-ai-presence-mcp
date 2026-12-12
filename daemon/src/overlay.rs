@@ -1835,6 +1835,11 @@ impl OverlayGpu {
         self.heat.take()
     }
 
+    /// Call just before `GlassStamp.frame` advances.
+    pub fn note_heat_frame_advanced(&self) {
+        self.heat.note_frame_advanced();
+    }
+
     pub fn enqueue_patch(&mut self, job: crate::avatar::appearance::PatchJob) {
         self.patches.enqueue(job);
     }
@@ -1981,6 +1986,10 @@ impl OverlayGpu {
                 if let Err(err) = self.heat.record(&vk.device, self.command_buffer, &view) {
                     self.heat.note_failure(&err);
                 }
+            } else {
+                // A new capture with nothing to sample. The previous field is
+                // not this frame's grid.
+                self.heat.invalidate_field();
             }
         }
 
@@ -3690,6 +3699,9 @@ pub fn run(
                     present_started.elapsed().as_secs_f32() * 1000.0,
                 );
                 if got || last_capture.elapsed() >= CAPTURE_INTERVAL {
+                    // The counter is about to move. A draw that left no grid
+                    // must not keep a field stamped for the frame before this one.
+                    gpu.note_heat_frame_advanced();
                     last_capture = Instant::now();
                     text_memory.glass().frame.fetch_add(1, Ordering::Relaxed);
                 }

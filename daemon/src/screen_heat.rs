@@ -1,13 +1,14 @@
 //! Coarse heat grid from the desktop capture. The picture is sampled on the
 //! GPU. After the present fence the CPU copies cell heats for placement, and
-//! reads luma, cb, and cr to count how many signatures changed. It does not
-//! write the mapped buffer.
+//! reads luma, cb, and cr into a `CellField` other threads can take. It does
+//! not write the mapped buffer. Placement sees only the heat grid.
 
 use crate::placement::{HeatGrid, OBSERVE_PX};
 use crate::screen_patch::CaptureView;
 use crate::vulkan::VulkanContext;
 use ash::vk;
 use std::ffi::CStr;
+use std::sync::{Arc, Mutex};
 
 const COMP_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/screen_heat.comp.spv"));
 const SEAT_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/screen_heat_seat.comp.spv"));
@@ -109,11 +110,8 @@ pub struct ScreenHeat {
     ready: Option<HeatGrid>,
     logged: bool,
     logged_fail: bool,
-    /// Previous collect's luma, cb, and cr. Empty until the first grid lands.
-    /// Not written back into the mapped buffer.
-    prev_cells: Vec<CellSample>,
-    prev_cols: u32,
-    prev_rows: u32,
+    /// Published cells and the shape of the last grid this collect read.
+    fields: FieldMemory,
 }
 
 impl ScreenHeat {
@@ -258,9 +256,7 @@ impl ScreenHeat {
             ready: None,
             logged: false,
             logged_fail: false,
-            prev_cells: Vec::new(),
-            prev_cols: 0,
-            prev_rows: 0,
+            fields: FieldMemory::new(),
         })
     }
 
@@ -279,9 +275,16 @@ impl ScreenHeat {
 
     /// Copy the grid the previous dispatch wrote. Call after the fence for
     /// that command buffer has signaled, and before the next dispatch.
-    /// `engine_frame` is `GlassStamp.frame` at this collect.
+    /// `engine_frame` is `GlassStamp.frame` at this collect. The signature
+    /// line is this grid against the field it replaces.
     pub fn collect(&mut self, engine_frame: u64) {
-        let Some(written) = self.written.take() else { return };
+        let Some(written) = self.written.take() else {
+            // This present has no finished dispatch. Leave the published field,
+            // so the next real collect still has a pair. `note_frame_advanced`
+            // drops it when the capture counter moves and nothing was written.
+            return;
+        };
+        let sampled_ns = crate::monotonic_ns();
         let count = (written.cols * written.rows) as usize;
         let mut heat = Vec::with_capacity(count);
         let mut cells = Vec::with_capacity(count);
@@ -311,14 +314,18 @@ impl ScreenHeat {
             &written.marks,
             &[(written.mask_a, written.disc_a), (written.mask_b, written.disc_b)],
         );
-        let same_shape = self.prev_cols == written.cols && self.prev_rows == written.rows;
-        let prev = if same_shape { self.prev_cells.as_slice() } else { &[] };
-        let delta = sig_delta(prev, &cells, written.cols, written.rows);
+        let delta = self.fields.observe(GridSample {
+            engine_frame,
+            sampled_ns,
+            cols: written.cols,
+            rows: written.rows,
+            cell_px: written.cell_px,
+            screen_w: written.screen_w,
+            screen_h: written.screen_h,
+            cells,
+        });
         let bytes = (written.cols as u64) * (written.rows as u64) * 16;
         eprintln!("{}", heat_log_line(engine_frame, written.cols, written.rows, &delta, bytes));
-        self.prev_cells = cells;
-        self.prev_cols = written.cols;
-        self.prev_rows = written.rows;
         self.ready = Some(HeatGrid {
             cols: written.cols,
             rows: written.rows,
@@ -342,6 +349,7 @@ impl ScreenHeat {
     /// command buffer). One failure is logged; the layer simply stays put.
     pub fn record(&mut self, device: &ash::Device, cmd: vk::CommandBuffer, view: &CaptureView) -> Result<(), String> {
         if view.width == 0 || view.height == 0 {
+            self.invalidate_field();
             return Ok(());
         }
         let (cols, rows, cell) = grid_shape(view.width, view.height);
@@ -468,6 +476,22 @@ impl ScreenHeat {
         if !self.logged_fail {
             eprintln!("[placement] heat dispatch failed: {err}");
             self.logged_fail = true;
+        }
+        self.invalidate_field();
+    }
+
+    /// Drop the published field. A failed dispatch and a capture with no grid
+    /// both land here. The last shape is kept, so the next same-shape grid
+    /// publishes again instead of looking like a resize.
+    pub fn invalidate_field(&self) {
+        self.fields.invalidate();
+    }
+
+    /// The capture counter is about to move. A draw that left no grid drops
+    /// the field. One that recorded a dispatch keeps the field already published.
+    pub fn note_frame_advanced(&self) {
+        if self.written.is_none() {
+            self.invalidate_field();
         }
     }
 
@@ -606,6 +630,101 @@ fn heat_log_line(engine_frame: u64, cols: u32, rows: u32, delta: &SigDelta, byte
     )
 }
 
+/// The grid `collect` just read. `cells.len()` is `cols * rows`.
+struct CellField {
+    engine_frame: u64,
+    sampled_ns: u64,
+    cols: u32,
+    rows: u32,
+    cell_px: u32,
+    screen_w: u32,
+    screen_h: u32,
+    cells: Vec<CellSample>,
+}
+
+/// Newest field wins. `load` clones the `Arc` and drops the guard before the caller reads `cells`.
+struct CellFieldSlot {
+    inner: Mutex<Option<Arc<CellField>>>,
+}
+
+impl CellFieldSlot {
+    fn new() -> Self {
+        Self { inner: Mutex::new(None) }
+    }
+
+    fn store(&self, next: Option<Arc<CellField>>) {
+        *self.inner.lock().expect("cell field poisoned") = next;
+    }
+
+    fn load(&self) -> Option<Arc<CellField>> {
+        self.inner.lock().expect("cell field poisoned").clone()
+    }
+}
+
+struct GridSample {
+    engine_frame: u64,
+    sampled_ns: u64,
+    cols: u32,
+    rows: u32,
+    cell_px: u32,
+    screen_w: u32,
+    screen_h: u32,
+    cells: Vec<CellSample>,
+}
+
+/// The slot, plus the shape of the last grid that was read. A new `cols`/`rows`
+/// publishes `None` for that grid. The next grid of the new shape publishes the field.
+struct FieldMemory {
+    slot: CellFieldSlot,
+    seen: bool,
+    cols: u32,
+    rows: u32,
+}
+
+impl FieldMemory {
+    fn new() -> Self {
+        Self { slot: CellFieldSlot::new(), seen: false, cols: 0, rows: 0 }
+    }
+
+    fn load(&self) -> Option<Arc<CellField>> {
+        self.slot.load()
+    }
+
+    fn invalidate(&self) {
+        self.slot.store(None);
+    }
+
+    /// Diff against the field about to be replaced. A shape change stores `None`
+    /// and reports a baseline, because that pair is not two published fields.
+    fn observe(&mut self, grid: GridSample) -> SigDelta {
+        let changed = self.seen && (self.cols != grid.cols || self.rows != grid.rows);
+        let prev = if changed { None } else { self.slot.load() };
+        let delta = {
+            let prev_cells = prev.as_ref().map(|field| field.cells.as_slice()).unwrap_or(&[]);
+            sig_delta(prev_cells, &grid.cells, grid.cols, grid.rows)
+        };
+        let fit = grid.cells.len() == (grid.cols as usize).saturating_mul(grid.rows as usize);
+        if changed || !fit {
+            self.slot.store(None);
+        } else {
+            self.slot.store(Some(Arc::new(CellField {
+                engine_frame: grid.engine_frame,
+                sampled_ns: grid.sampled_ns,
+                cols: grid.cols,
+                rows: grid.rows,
+                cell_px: grid.cell_px,
+                screen_w: grid.screen_w,
+                screen_h: grid.screen_h,
+                cells: grid.cells,
+            })));
+        }
+        self.seen = true;
+        self.cols = grid.cols;
+        self.rows = grid.rows;
+        delta
+    }
+}
+
 /// Nearest rank on a copy. Index for fraction `p` is `floor(p * (n - 1))`.
 pub(crate) fn present_line(samples_ms: &[f32]) -> String {
     let n = samples_ms.len();
@@ -715,6 +834,7 @@ fn stamp_visible_marks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn grid(fill: f32) -> Vec<f32> {
         vec![fill; 4 * 4]
@@ -838,6 +958,93 @@ mod tests {
         assert_eq!(present_line(&[4.0]), "[present] n=1 p50_ms=4.0 p99_ms=4.0");
         let samples: Vec<f32> = (0..64).rev().map(|i| i as f32).collect();
         assert_eq!(present_line(&samples), "[present] n=64 p50_ms=31.0 p99_ms=62.0");
+    }
+
+    fn grid_of(cols: u32, rows: u32, frame: u64, ns: u64, sample: CellSample) -> GridSample {
+        let n = (cols * rows) as usize;
+        GridSample {
+            engine_frame: frame,
+            sampled_ns: ns,
+            cols,
+            rows,
+            cell_px: 40,
+            screen_w: cols * 40,
+            screen_h: rows * 40,
+            cells: vec![sample; n],
+        }
+    }
+
+    #[test]
+    fn hp1_reader_drops_the_mutex_before_the_cells() {
+        let slot = CellFieldSlot::new();
+        let field = Arc::new(CellField {
+            engine_frame: 4,
+            sampled_ns: 50,
+            cols: 1,
+            rows: 1,
+            cell_px: 40,
+            screen_w: 40,
+            screen_h: 40,
+            cells: vec![cell(0.2, 6.0, 0.0)],
+        });
+        slot.store(Some(Arc::clone(&field)));
+        let got = slot.load().expect("stored field");
+        // `Mutex` is not reentrant. A guard still held from `load` deadlocks here.
+        slot.store(None);
+        assert!(slot.load().is_none());
+        assert_eq!(got.engine_frame, 4);
+        assert_eq!(got.sampled_ns, 50);
+        assert_eq!(got.cells.len(), 1);
+        assert_eq!(got.cells[0].luma, 0.2);
+        assert_eq!(got.cells[0].cb, 6.0);
+    }
+
+    #[test]
+    fn hp1_shape_change_publishes_none_then_the_next_field() {
+        let mut mem = FieldMemory::new();
+        let step = 0.25f32 / 12.0;
+        let first = mem.observe(grid_of(2, 2, 1, 10, cell(0.4, 6.0, 0.0)));
+        assert!(first.baseline);
+        assert_eq!(first.measured, 4);
+        let opened = mem.load().expect("first grid");
+        assert_eq!(opened.cols, 2);
+        assert_eq!(opened.rows, 2);
+        assert_eq!(opened.engine_frame, 1);
+        assert_eq!(opened.sampled_ns, 10);
+        assert_eq!(opened.cell_px, 40);
+        assert_eq!(opened.screen_w, 80);
+        assert_eq!(opened.screen_h, 80);
+        assert_eq!(opened.cells.len(), 4);
+
+        let second = mem.observe(grid_of(2, 2, 2, 20, cell(0.4, 6.0 + step, 0.0)));
+        assert!(!second.baseline);
+        assert!((second.sig25 - 1.0).abs() < 1e-5, "sig25 {}", second.sig25);
+        assert_eq!(second.sig100, 0.0);
+        let replaced = mem.load().expect("second grid");
+        assert_eq!(replaced.engine_frame, 2);
+        assert_eq!(replaced.cells[0].cb, 6.0 + step);
+
+        // 4×1 has the same cell count as 2×2. Pairing them would not be a baseline.
+        let changed = mem.observe(grid_of(4, 1, 3, 30, cell(0.4, 6.0 + step, 0.0)));
+        assert!(changed.baseline);
+        assert_eq!(changed.measured, 4);
+        assert!(mem.load().is_none());
+
+        let next = mem.observe(grid_of(4, 1, 4, 40, cell(0.4, 6.0, 0.0)));
+        assert!(next.baseline);
+        let field = mem.load().expect("field after the change");
+        assert_eq!(field.cols, 4);
+        assert_eq!(field.rows, 1);
+        assert_eq!(field.engine_frame, 4);
+        assert_eq!(field.sampled_ns, 40);
+        assert_eq!(field.cells.len(), 4);
+        assert_eq!(field.cells[0].cb, 6.0);
+
+        mem.invalidate();
+        assert!(mem.load().is_none());
+        let after_gap = mem.observe(grid_of(4, 1, 5, 50, cell(0.4, 6.0 + step, 0.0)));
+        assert!(after_gap.baseline);
+        assert_eq!(mem.load().expect("field after the gap").engine_frame, 5);
     }
 }
 
