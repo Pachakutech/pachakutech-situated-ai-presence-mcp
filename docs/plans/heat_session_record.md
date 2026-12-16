@@ -85,7 +85,7 @@ present n=27 p50_ms=0.4 p99_ms=1.0
 heat n=488
 sig_any median=0.7747 p95=0.9807
 sig25 median=0.1073 p95=0.1852
-sig100 median=0.0000 p95=0.0247
+sig100 median=0.0108 p95=0.0247
 motion25 median=0.0123 p95=0.0872
 ocr n=157 median_ms=619 p95_ms=1167
 present n=120 p50_ms=0.5 p99_ms=1.1
