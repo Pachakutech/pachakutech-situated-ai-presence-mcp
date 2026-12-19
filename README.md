@@ -52,6 +52,20 @@ posts when the line is ready, and the pose tick polls that message.
 
 
 ## Applications of the Situated Presence Runtime:
+![So ya got a home-made brain](docs/assets/homemade_brain.jpg)
+**"So ya got a home-made brain?"** -Cindy, _Space Truckers_
+
+There are 3 ways which LLMs interface with the Situated Presence Runtime:
+
+Detailed features of the situated runtime can be queried and driven by a cloud or local LLM through the [*MCP Commands](#mcp-commands).
+Applications of the runtime can be formed by placing a model(s) in the sidecar harness.
+Models can be added to the high-frequency, time-rectified Perception -> Presence daemon alongside other Perception Actors.
+
+### Sidecar Applications
+We supply a second, harness for a "sidecar" LLM which allows users to package models they
+supply in an application that uses our user interfaces through the MCP Commands;
+our research assistant is an example of such an application.
+
 ### A research tour
 
 ![Tour Animation](docs/assets/mortal-wasteland480.gif)
@@ -80,6 +94,9 @@ formed onto `sidecar.sock`. It does not call the completion server. A
 for `confirmProject` on `command.sock` before its pages are fetched.
 The CLI does not wrap that confirm. The walk that opens the window is
 `show-citations`, then `tour-start`, then `tour-drive`.
+
+### Browser tab summarization:
+
 
 ### MCP Commands
 
@@ -170,27 +187,27 @@ Expected motion, the corner rule, and the camera are written out in
 printing of the contract is
 [`docs/contract-onepager.html`](docs/contract-onepager.html).
 
-| Tool | Pattern | Does |
-|---|---|---|
-| `manifestHighlight` | ephemeral | Tints a full-screen UV box. The tint fades. The box remains until replace or retire |
-| `locateScreenRegion` | read | Finds a phrase and returns UV JSON. A single hit in the screen-text memory can supply the words. It does not mark or speak |
-| `highlightAndSpeak` | fused | Speaks `text`. One passage passes `query`. Several passages pass `cues`, each naming a sentence of `text` and the words to find on the page. The first passage is tinted before any audio. Later ones move with the sentence clips and hold the tint for the utterance. One gate tick. A miss on the first passage does not tint or speak |
-| `manifestHighlightFromQuery` | fused | Finds the phrase and tints it. No speech |
-| `spawnPresence` | instanced | Returns a `presenceId`. The first live presence receives the body |
-| `animatePresence` | instanced | Speaks `text` through that presence |
-| `retirePresence` | instanced | Ends it and frees the slot |
-| `addArtifact` | instanced | Holds a local `.splat` or `.ply`. The file is read by the daemon. The cloud is not the avatar |
-| `retireArtifact` | instanced | Drops a held cloud |
-| `showCitations` | project | Creates the project from quotes, waits for the map, selects loci, and leaves the tour at `awaitingStart` |
-| `createProject` | project | Opens a project of public URLs. A path is refused |
-| `queryProject` | project | Reads sources, loci, and the register: skip, accept, deny |
-| `startProjectTour` | project | Asks the daemon to start. The reply waits for the person's confirm |
-| `addSources` | project | Adds public URLs |
-| `exportProject` | project | Writes the bibliography files the daemon returns |
-| `listPhraseFlags` | read | Reads the session ledger. It is empty after a daemon restart. The project remains |
-| `createPresenceTask` | task | Opens a session task. The client does not write the hand |
-| `queryPresenceTask` | task | Reads that task |
-| `cancelPresenceTask` | task | Dismisses it. Phrase rows stay |
+| Tool                         | Pattern   | Does                                                                                                                                                                                                                                                                                                                                      |
+|------------------------------|-----------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `manifestHighlight`          | ephemeral | Tints a full-screen UV box. The tint fades. The box remains until replace or retire                                                                                                                                                                                                                                                       |
+| `locateScreenRegion`         | read      | Finds a phrase and returns UV JSON. A single hit in the screen-text memory can supply the words. It does not mark or speak                                                                                                                                                                                                                |
+| `highlightAndSpeak`          | fused     | Speaks `text`. One passage passes `query`. Several passages pass `cues`, each naming a sentence of `text` and the words to find on the page. The first passage is tinted before any audio. Later ones move with the sentence clips and hold the tint for the utterance. One gate tick. A miss on the first passage does not tint or speak |
+| `manifestHighlightFromQuery` | fused     | Finds the phrase and tints it. No speech                                                                                                                                                                                                                                                                                                  |
+| `spawnPresence`              | instanced | Returns a `presenceId`. The first live presence receives the body                                                                                                                                                                                                                                                                         |
+| `animatePresence`            | instanced | Speaks `text` through that presence                                                                                                                                                                                                                                                                                                       |
+| `retirePresence`             | instanced | Ends it and frees the slot                                                                                                                                                                                                                                                                                                                |
+| `addArtifact`                | instanced | Holds a local `.splat` or `.ply`. The file is read by the daemon. The cloud is not the avatar                                                                                                                                                                                                                                             |
+| `retireArtifact`             | instanced | Drops a held cloud                                                                                                                                                                                                                                                                                                                        |
+| `showCitations`              | project   | Creates the project from quotes, waits for the map, selects loci, and leaves the tour at `awaitingStart`                                                                                                                                                                                                                                  |
+| `createProject`              | project   | Opens a project of public URLs. A path is refused                                                                                                                                                                                                                                                                                         |
+| `queryProject`               | project   | Reads sources, loci, and the register: skip, accept, deny                                                                                                                                                                                                                                                                                 |
+| `startProjectTour`           | project   | Asks the daemon to start. The reply waits for the person's confirm                                                                                                                                                                                                                                                                        |
+| `addSources`                 | project   | Adds public URLs                                                                                                                                                                                                                                                                                                                          |
+| `exportProject`              | project   | Writes the bibliography files the daemon returns                                                                                                                                                                                                                                                                                          |
+| `listPhraseFlags`            | read      | Reads the session ledger. It is empty after a daemon restart. The project remains                                                                                                                                                                                                                                                         |
+| `createPresenceTask`         | task      | Opens a session task. The client does not automatically write user decision data                                                                                                                                                                                                                                                          |
+| `queryPresenceTask`          | task      | Reads that task                                                                                                                                                                                                                                                                                                                           |
+| `cancelPresenceTask`         | task      | Dismisses task.                                                                                                                                                                                                                                                                                                                           |
 
 The screen-text worker reads the whole output as a page
 (`tesseract --psm 3 tsv`). A tour keeps the words inside the latched
@@ -202,13 +219,6 @@ artifacts. Retire is not rate-limited. A presence started from the CLI
 does not pass through that gate. The CLI and the MCP server write the
 same socket.
 
-### Sidecar Applications
-![So ya got a home-made brain](docs/assets/homemade_brain.jpg)
-_"So Ya Got a Home-made Brain?"_
-
-We supply a second, harness for a "sidecar" LLM which allows users to package models they
-supply in an application that uses our user interfaces through the MCP Commands;
-our research assistant is an example of such an application.
 
 ## Building from this repository
 
