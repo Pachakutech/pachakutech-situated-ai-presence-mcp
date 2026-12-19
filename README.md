@@ -204,7 +204,7 @@ same socket.
 
 ### Sidecar Applications
 ![So ya got a home-made brain](docs/assets/homemade_brain.jpg)
-#### Yeah, So Ya Got a Home-made Brain?
+_"So Ya Got a Home-made Brain?"_
 
 We supply a second, harness for a "sidecar" LLM which allows users to package models they
 supply in an application that uses our user interfaces through the MCP Commands;
