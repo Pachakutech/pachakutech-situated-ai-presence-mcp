@@ -80,6 +80,7 @@ formed onto `sidecar.sock`. It does not call the completion server. A
 for `confirmProject` on `command.sock` before its pages are fetched.
 The CLI does not wrap that confirm. The walk that opens the window is
 `show-citations`, then `tour-start`, then `tour-drive`.
+
 ### MCP Commands
 
 The daemon copies its environment at start. The shell that runs
@@ -201,6 +202,32 @@ artifacts. Retire is not rate-limited. A presence started from the CLI
 does not pass through that gate. The CLI and the MCP server write the
 same socket.
 
+### Sidecar Applications
+We supply a second, harness for a "sidecar" LLM which allows users to package models they supply in an application that uses our user interfaces via the MCP Commands; our research assistant is an example of such an application.
+
+## Building from this repository
+
+Rust and Cargo are required only for a daemon built here. Shader compile
+needs `glslangValidator` (`glslang` on Arch). Run time needs
+`vulkan-icd-loader` and a vendor driver.
+
+```bash
+git clone https://github.com/Pachakutech/pachakutech-situated-ai-presence-mcp.git
+cd pachakutech-situated-ai-presence-mcp
+npm install
+npm run prepare:package   # tsc, cargo build --release, stage into native/linux-x64
+npm link
+```
+
+`presence daemon start` runs `native/linux-x64/presence-daemon`. A binary
+left in `daemon/target` is not that file. `scripts/stage-daemon.mjs`
+copies the release build into place. The contributor recipe, including
+the speech variables, is [`docs/dev/debug_build.txt`](docs/dev/debug_build.txt).
+The overlay and the ingress path are summarized in
+[`daemon/README.md`](daemon/README.md).
+
+`prepare:package` assembles the tarball. `npm publish` runs it from
+`prepublishOnly`. `npm install` does not.
 
 ## Install — Linux x86_64
 
@@ -256,30 +283,6 @@ presence daemon status
 On Omarchy, [`docs/omarchy.md`](docs/omarchy.md) records an
 `omarchy-mise-install` line that has not been verified. The npm install
 above is the one that matches this tree.
-
-## Building from this repository
-
-Rust and Cargo are required only for a daemon built here. Shader compile
-needs `glslangValidator` (`glslang` on Arch). Run time needs
-`vulkan-icd-loader` and a vendor driver.
-
-```bash
-git clone https://github.com/Pachakutech/pachakutech-situated-ai-presence-mcp.git
-cd pachakutech-situated-ai-presence-mcp
-npm install
-npm run prepare:package   # tsc, cargo build --release, stage into native/linux-x64
-npm link
-```
-
-`presence daemon start` runs `native/linux-x64/presence-daemon`. A binary
-left in `daemon/target` is not that file. `scripts/stage-daemon.mjs`
-copies the release build into place. The contributor recipe, including
-the speech variables, is [`docs/dev/debug_build.txt`](docs/dev/debug_build.txt).
-The overlay and the ingress path are summarized in
-[`daemon/README.md`](daemon/README.md).
-
-`prepare:package` assembles the tarball. `npm publish` runs it from
-`prepublishOnly`. `npm install` does not.
 
 
 ## Manifesting and marking
