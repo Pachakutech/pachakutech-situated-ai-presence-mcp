@@ -50,9 +50,39 @@ splat per sample. Locate reads the screen-text channel. Placement reads
 the heat, including the marks that channel has stamped hot. The voice
 posts when the line is ready, and the pose tick polls that message.
 
-### Commands
 
-The daemon copies its environment once, at start. The shell that runs
+## Applications of the Situated Presence Runtime:
+### A research tour
+
+![Tour Animation](docs/assets/mortal-wasteland480.gif)
+
+There are three ways to start a deterministic tour once the loci are stored:
+
+- **A frontier model** in the conversation calls `showCitations`. You
+  confirm with `presence tour-start <projectId>` and leave
+  `presence tour-drive <projectId> --presence <id>` running.
+- **Citations you write yourself** are the same commands, via
+  `presence show-citations <file>`. No model is required. A local path
+  in that file is refused.
+- **The browser popup** sends the tabs you check, and an assertion when
+  you type one. That path needs the daemon and `presence sidecar listen`
+  with `PRESENCE_LFM3_ENDPOINT` and `PRESENCE_LFM3_MODEL` pointed at a
+  local completion server. `presence bridge-install` registers the
+  native host. The popup stores the project and asks the sidecar to
+  compile. The driver walks loci that are already stored. The citations
+  file is the start that stores them.
+  
+[`docs/start_the_tour.md`](docs/start_the_tour.md) details the procedure further.
+
+`presence sidecar '{"op":"map", ...}'` writes a model object you already
+formed onto `sidecar.sock`. It does not call the completion server. A
+`draftProject` of public URLs is stored as a draft, and a draft waits
+for `confirmProject` on `command.sock` before its pages are fetched.
+The CLI does not wrap that confirm. The walk that opens the window is
+`show-citations`, then `tour-start`, then `tour-drive`.
+### MCP Commands
+
+The daemon copies its environment at start. The shell that runs
 `presence daemon start` has to export `PRESENCE_PIPER_MODEL`,
 `PRESENCE_RHUBARB_BIN`, `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`. Rhubarb's
 `res/` directory sits beside the rhubarb binary. A variable exported
@@ -69,8 +99,7 @@ presence speak "$id" "The sentence inside the mark."
 presence retire "$id"
 ```
 
-A phrase the user can already see is one command. It finds, checks the
-crop, tints, then speaks. If the phrase is missing it does neither.
+General search is supported across web and local repositories. If the phrase is found within the range, it is tinted with the words spoken.
 
 ```bash
 presence highlight-and-speak "$id" --source web --query "fellow-mortal" \
@@ -172,155 +201,6 @@ artifacts. Retire is not rate-limited. A presence started from the CLI
 does not pass through that gate. The CLI and the MCP server write the
 same socket.
 
-## A research tour
-
-![Tour Animation](docs/assets/mortal-wasteland480.gif)
-
-There are three ways to start a deterministic tour once the loci are stored:
-
-- **A frontier model** in the conversation calls `showCitations`. You
-  confirm with `presence tour-start <projectId>` and leave
-  `presence tour-drive <projectId> --presence <id>` running.
-- **Citations you write yourself** are the same commands, via
-  `presence show-citations <file>`. No model is required. A local path
-  in that file is refused.
-- **The browser popup** sends the tabs you check, and an assertion when
-  you type one. That path needs the daemon and `presence sidecar listen`
-  with `PRESENCE_LFM3_ENDPOINT` and `PRESENCE_LFM3_MODEL` pointed at a
-  local completion server. `presence bridge-install` registers the
-  native host. The popup stores the project and asks the sidecar to
-  compile. The driver walks loci that are already stored. The citations
-  file is the start that stores them.
-  
-[`docs/start_the_tour.md`](docs/start_the_tour.md) details the procedure further.
-
-`presence sidecar '{"op":"map", ...}'` writes a model object you already
-formed onto `sidecar.sock`. It does not call the completion server. A
-`draftProject` of public URLs is stored as a draft, and a draft waits
-for `confirmProject` on `command.sock` before its pages are fetched.
-The CLI does not wrap that confirm. The walk that opens the window is
-`show-citations`, then `tour-start`, then `tour-drive`.
-
-## Manifesting and marking
-
-### How the default avatar is drawn
-
-The pose row of the blackboard is the control surface. It is the small
-record the daemon computes so the GPU can draw her, and, when the stage
-is on, the snapshot a second body reads. Every 33 ms, while
-she is on screen, that record holds five things:
-
-- **Breath.** Where she is in the idle clip.
-- **Gesture.** Which frame of the `Point` clip her arms are on, taken
-  from the live highlight.
-- **Jaw.** How open the mouth is, taken from the speech cues.
-- **Yaw.** How far she has turned toward the mark.
-- **Seat.** Where the disc is sitting, chosen from the heat field.
-
-`speak` and `highlight` are the commands a client sends. The daemon
-turns them into this record. The client does not send joints.
-
-The expand pass (`avatar_expand.comp`) reads the pose as 181 skin
-matrices, one 4×4 per joint of the MakeHuman proxy, and rebuilds about
-50,000 Gaussians on the posed mesh. Projection draws those Gaussians as
-discs. An ordinary splat cloud is rigid, or skinned through a palette of
-64 bones. This body has 181 joints, so the expand writes finished
-positions and the projector draws those. At startup the GPU result is
-checked against a CPU oracle on a breath, a side point, and an open jaw.
-
-The discs sit on a layer-shell surface, 220 pixels on a side, idle and
-with a presence. The surface reserves no space in the layout, and the
-pointer falls through the figure. Depth is tested, so the discs occlude
-one another. A heat field over the capture chooses the seat. A visible
-mark is stamped into that field as hot, so she settles somewhere other
-than the sentence she is indicating.
-
-Speech on this machine is currently handled by Piper and Rhubarb. Audio
-is generated from supplied text, with sentences processed asynchronously
-and in parallel but with concatenated playback and the jaw following the
-spoken audio. While the avatar is speaking, it will gesture towards an
-area of the screen--usually the highlighted text--by selecting a frame
-of `Point` which correlates to screen angle. Frames 1–140 animate her
-left hand--for items of interest on the viewer's right and 220-360 is her right
-hand (140-220 are two-handed motions). The camera rotates one half-turn
-about X--a quarter turn toward either side--as that `Point` is advanced
-towards 90 and 270. With no mark while speaking, the right arm goes out
-to frame 20 and back, and the body yaws about two degrees.
-
-![Presence Animation](docs/assets/trim-hollow.gif)
-
-A discussion regarding the byte layout of that pose — the 181 matrices,
-the push constant, the 96-byte splat — and of the stage lines that
-carry the same attention without those matrices, is in [`docs/control-surface.md`](docs/control-surface.md).
-The corner rule and the camera are discussed in
-[`docs/situated-presence.md`](docs/situated-presence.md). Shader history
-is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
-
-## Ingress
-
-The supporting rows of the blackboard are how a frame gets in. The
-running path is this desktop. The other candidates post onto the same
-channels when they land. They are not in the binary.
-
-### This desktop
-
-Screen capture is `zwlr_screencopy_manager_v1` on the Wayland session
-this daemon was built against, which is Hyprland. About ten times a
-second the compositor names a frame. When the GPU can import a dma-buf,
-that frame stays on the device. Otherwise the same screencopy lands in
-one reused shared-memory buffer. The startup log names the GPU, says
-whether dma-buf import is available, and then says whether the capture
-thread is on the dma-buf path or the shared-memory path.
-
-The webcam is V4L2, YUYV, three buffers exported as dma-bufs. The steady
-path does not map those buffers for a CPU read. A full mailbox hands
-the buffer back to the camera. The present thread retires a buffer
-after the frame that used it.
-
-Body colour is sampled from the screen capture and, for the face, from
-the webcam. `PRESENCE_APPEARANCE_BAKE=1`, `true`, or `yes` draws the
-joint palette instead. The variable is read once, when the process
-starts.
-
-The screen-text worker takes its own shared-memory copy of the whole
-output and runs Tesseract in page mode (`--psm 3`). A crop of a box
-stays on block mode. The disc is painted flat grey in that copy, so the
-body is not indexed. The message is the OCR row: columns `text`, `x`,
-`y`, `w`, `h`, `conf`, offered for about eight seconds.
-
-### NVIDIA, and the boards that share a GPU
-
-The Jetson notes treat the same channels as the place a JetPack peer
-would write. An Argus peer would fill the webcam slot the V4L2 camera
-uses now. A small TensorRT library would post the same screen-text
-columns. A VPI rescale would prepare a frame for that reader. The
-published package is still Linux x86_64. An arm64 daemon staged beside
-it is the packaging step, and it waits on a board. The concept is
-[`docs/plans/meet_the_jetsons.md`](docs/plans/meet_the_jetsons.md). The
-tickets are [`docs/plans/greet_the_jetsons.md`](docs/plans/greet_the_jetsons.md).
-
-Omniverse is a reader, not a second capture. `PRESENCE_STAGE=1` or
-`json` binds `stage.sock` and publishes the heat grid, up to three aim
-marks, the seat, the aim box, and the mouth clip. The peer is
-`omniverse/presence-stage/snapshot.py`. The Gaussian on the layer shell
-stays the desktop body. The 181 joint matrices stay in the expand pass.
-Audio2Face, and a map onto an ACE skeleton, are later tickets. The
-concept is [`docs/plans/ace_omni.md`](docs/plans/ace_omni.md). The
-tickets are [`docs/plans/stage_for_ace.md`](docs/plans/stage_for_ace.md).
-The lines are in [`docs/control-surface.md`](docs/control-surface.md).
-
-### Other seats
-
-GNOME and KDE speak different capture and overlay protocols. A portal
-capture and another overlay would be a new ticket. Nothing in the tree
-binds them.
-
-A phone does not grow this daemon. The desktop bridge is native
-messaging between a browser extension and a host on this machine. That
-channel is not the one a phone has. A later one-way hand-off into a
-mobile viewer is sketched in
-[`docs/plans/browser_plugin_bridge.md`](docs/plans/browser_plugin_bridge.md)
-and is not built.
 
 ## Install — Linux x86_64
 
@@ -400,6 +280,112 @@ The overlay and the ingress path are summarized in
 
 `prepare:package` assembles the tarball. `npm publish` runs it from
 `prepublishOnly`. `npm install` does not.
+
+
+## Manifesting and marking
+
+### How the default avatar is drawn
+
+The pose row of the blackboard is the control surface. It is the small
+record the daemon computes so the GPU can draw the avatar, and, when the stage
+is on, the snapshot a second body reads. Every 33 ms, while
+she is on screen, that record holds five things:
+
+- **Breath.** Where she is in the idle clip.
+- **Gesture.** Which frame of the `Point` clip her arms are on, taken
+  from the live highlight.
+- **Jaw.** How open the mouth is, taken from the speech cues.
+- **Yaw.** How far she has turned toward the mark.
+- **Seat.** Where the disc is sitting, chosen from the heat field.
+
+`speak` and `highlight` are the commands a client sends. The daemon
+turns them into this record. The client does not send joints.
+
+The expand pass (`avatar_expand.comp`) reads the pose as 181 skin
+matrices, one 4×4 per joint, and rebuilds about
+50,000 Gaussians on the posed mesh. The default avatar body has 181 joints, which determine splat positions during the expand.
+
+Speech on this machine is currently handled by Piper and Rhubarb. Audio
+is generated from supplied text, with sentences processed asynchronously
+and in parallel but with concatenated playback and the jaw following the
+spoken audio. While the avatar is speaking, it will gesture towards an
+area of the screen--usually the highlighted text--by selecting a frame
+of `Point` which correlates to screen angle. Frames 1–140 animate her
+left hand--for items of interest on the viewer's right and 220-360 is her right
+hand (140-220 are two-handed motions). The camera rotates one half-turn
+about X--a quarter turn toward either side--as that `Point` is advanced
+towards 90 and 270. With no mark while speaking, the right arm goes out
+to frame 20 and back, and the body yaws about two degrees.
+
+![Presence Animation](docs/assets/trim-hollow.gif)
+
+A discussion regarding the byte layout of that pose — the 181 matrices,
+the push constant, the 96-byte splat — and of the stage lines that
+carry the same attention without those matrices, is in [`docs/control-surface.md`](docs/control-surface.md).
+The corner rule and the camera are discussed in
+[`docs/situated-presence.md`](docs/situated-presence.md). Shader history
+is [`docs/gpu-splat-pipeline.md`](docs/gpu-splat-pipeline.md).
+
+### Ingress
+
+Ingress is collected and shared within the blackboard as a co-equal perception actor.
+
+### This desktop
+
+Screen capture is `zwlr_screencopy_manager_v1` on the Wayland session
+this daemon was built against, which is Hyprland. About ten times a
+second the compositor names a frame. When the GPU can import a dma-buf,
+that frame stays on the device. Otherwise the same screencopy lands in
+one reused shared-memory buffer. The startup log names the GPU, says
+whether dma-buf import is available, and then says whether the capture
+thread is on the dma-buf path or the shared-memory path.
+
+The webcam is V4L2, YUYV, three buffers exported as dma-bufs. The steady
+path does not map those buffers for a CPU read. A full mailbox hands
+the buffer back to the camera. The present thread retires a buffer
+after the frame that used it.
+
+Body colour is sampled from the screen capture and, for the face, from
+the webcam. `PRESENCE_APPEARANCE_BAKE=1`, `true`, or `yes` draws the
+joint palette instead. The variable is read once, when the process
+starts.
+
+The screen-text worker takes its own shared-memory copy of the whole
+output and runs Tesseract in page mode (`--psm 3`). A crop of a box
+stays on block mode. The disc is painted flat grey in that copy, so the
+body is not indexed. The message is the OCR row: columns `text`, `x`,
+`y`, `w`, `h`, `conf`, offered for about eight seconds.
+
+### NVIDIA, and the boards that share a GPU
+
+The Jetson notes treat the same channels as the place a JetPack peer
+would write. An Argus peer would fill the webcam slot the V4L2 camera
+uses now. A small TensorRT library would post the same screen-text
+columns. A VPI rescale would prepare a frame for that reader. The
+published package is still Linux x86_64. An arm64 daemon staged beside
+it is the packaging step, and it waits on a board. The concept is
+[`docs/plans/meet_the_jetsons.md`](docs/plans/meet_the_jetsons.md). The
+tickets are [`docs/plans/greet_the_jetsons.md`](docs/plans/greet_the_jetsons.md).
+
+Omniverse is a reader, not a second capture. `PRESENCE_STAGE=1` or
+`json` binds `stage.sock` and publishes the heat grid, up to three aim
+marks, the seat, the aim box, and the mouth clip. The peer is
+`omniverse/presence-stage/snapshot.py`. The Gaussian on the layer shell
+stays the desktop body. The 181 joint matrices stay in the expand pass.
+Audio2Face, and a map onto an ACE skeleton, are later tickets. The
+concept is [`docs/plans/ace_omni.md`](docs/plans/ace_omni.md). The
+tickets are [`docs/plans/stage_for_ace.md`](docs/plans/stage_for_ace.md).
+The lines are in [`docs/control-surface.md`](docs/control-surface.md).
+
+### Other seats
+
+GNOME and KDE speak different capture and overlay protocols. A portal
+capture and another overlay would be a new ticket. Nothing in the tree
+binds them.
+
+A phone does not grow this daemon. The desktop bridge is native
+messaging between a browser extension and a host on this machine. That
+channel is not the one a phone has.
 
 ## Where the process sits
 
