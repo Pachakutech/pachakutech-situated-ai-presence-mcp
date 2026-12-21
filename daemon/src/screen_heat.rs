@@ -1,7 +1,9 @@
 //! Coarse heat grid from the desktop capture. The picture is sampled on the
 //! GPU. After the present fence the CPU copies cell heats for placement, and
 //! reads luma, cb, and cr into a `CellField` other threads can take. It does
-//! not write the mapped buffer. Placement sees only the heat grid.
+//! not write the mapped buffer. Placement sees only the heat grid. A highlight
+//! cell is not a special case for dirty rectangles: the shader already froze
+//! it, so it is simply not dirty.
 
 use crate::placement::{HeatGrid, OBSERVE_PX};
 use crate::screen_patch::CaptureView;
@@ -725,6 +727,266 @@ impl FieldMemory {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PixelRect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DirtyMap {
+    Clean,
+    Regions(Vec<PixelRect>),
+    Full,
+    Unknown,
+}
+
+/// `structure` at or above this is a dirty cell. Same cut as `sig25`.
+const SIG_DIRTY: f32 = 0.25;
+/// Dilated cells at or above this share of the measured cells are `Full`.
+const FULL_FRACTION: f32 = 0.40;
+/// More rectangles than this are `Full`.
+const MAX_RECTS: usize = 6;
+
+/// Turn the field `curr` replaced into rectangles. `prev == None` is `Unknown`.
+/// Disc centers are not seeds. Dilation may still cover those cells.
+///
+/// One cell of dilation, 8-connected. Neighborhoods merge when they overlap,
+/// which is a gap of one cell. A two-cell gap only shares an edge, and that
+/// stays two rectangles.
+fn regions_since(prev: Option<&CellField>, curr: &CellField, discs: &[((i32, i32), i32)]) -> DirtyMap {
+    let Some(prev) = prev else {
+        return DirtyMap::Unknown;
+    };
+    let cols = curr.cols;
+    let rows = curr.rows;
+    let n = (cols as usize).saturating_mul(rows as usize);
+    if cols == 0
+        || rows == 0
+        || curr.cells.len() != n
+        || prev.cols != cols
+        || prev.rows != rows
+        || prev.cells.len() != n
+    {
+        return DirtyMap::Unknown;
+    }
+    let mut measured = 0u32;
+    for cell in &curr.cells {
+        if cell.luma >= 0.0 {
+            measured += 1;
+        }
+    }
+    if measured == 0 {
+        return DirtyMap::Unknown;
+    }
+
+    let px = curr.cell_px.max(1) as f32;
+    let mut seed = vec![false; n];
+    for row in 0..rows {
+        for col in 0..cols {
+            let i = (row * cols + col) as usize;
+            let Some(structure) = cell_structure(&prev.cells[i], &curr.cells[i]) else {
+                continue;
+            };
+            if structure < SIG_DIRTY {
+                continue;
+            }
+            let cx = (col as f32 + 0.5) * px;
+            let cy = (row as f32 + 0.5) * px;
+            if discs.iter().any(|&(origin, side)| disc_covers(cx, cy, origin, side)) {
+                continue;
+            }
+            seed[i] = true;
+        }
+    }
+    if !seed.iter().any(|&is| is) {
+        return DirtyMap::Clean;
+    }
+
+    let mut dilated = vec![false; n];
+    for row in 0..rows {
+        for col in 0..cols {
+            if !seed[(row * cols + col) as usize] {
+                continue;
+            }
+            mark_neighborhood(&mut dilated, cols, rows, col, row, 1);
+        }
+    }
+    let dilated_n = dilated.iter().filter(|&&on| on).count() as u32;
+    if share_reached(dilated_n, measured, FULL_FRACTION) {
+        return DirtyMap::Full;
+    }
+
+    let mut parent: Vec<usize> = (0..n).collect();
+    for row in 0..rows {
+        for col in 0..cols {
+            let i = (row * cols + col) as usize;
+            if !seed[i] {
+                continue;
+            }
+            let r0 = row.saturating_sub(2);
+            let r1 = (row + 2).min(rows - 1);
+            let c0 = col.saturating_sub(2);
+            let c1 = (col + 2).min(cols - 1);
+            for rr in r0..=r1 {
+                for cc in c0..=c1 {
+                    let j = (rr * cols + cc) as usize;
+                    if seed[j] {
+                        unite(&mut parent, i, j);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut bounds: Vec<Option<(u32, u32, u32, u32)>> = vec![None; n];
+    for row in 0..rows {
+        for col in 0..cols {
+            let i = (row * cols + col) as usize;
+            if !seed[i] {
+                continue;
+            }
+            let root = find_root(&mut parent, i);
+            let c0 = col.saturating_sub(1);
+            let c1 = (col + 1).min(cols - 1);
+            let r0 = row.saturating_sub(1);
+            let r1 = (row + 1).min(rows - 1);
+            bounds[root] = Some(match bounds[root] {
+                None => (c0, r0, c1, r1),
+                Some((bc0, br0, bc1, br1)) => (bc0.min(c0), br0.min(r0), bc1.max(c1), br1.max(r1)),
+            });
+        }
+    }
+
+    let cell_px = curr.cell_px.max(1);
+    let mut rects = Vec::new();
+    for bound in bounds.into_iter().flatten() {
+        let rect = pixel_rect(bound.0, bound.1, bound.2, bound.3, cell_px, curr.screen_w, curr.screen_h);
+        if rect.w > 0 && rect.h > 0 {
+            rects.push(rect);
+        }
+    }
+    rects.sort_by(|a, b| a.y.cmp(&b.y).then(a.x.cmp(&b.x)));
+    merge_overlapping(&mut rects);
+    if rects.len() > MAX_RECTS {
+        return DirtyMap::Full;
+    }
+    if rects.iter().any(|rect| rect_share_reached(rect, curr.screen_w, curr.screen_h)) {
+        return DirtyMap::Full;
+    }
+    DirtyMap::Regions(rects)
+}
+
+fn cell_structure(before: &CellSample, cell: &CellSample) -> Option<f32> {
+    if cell.luma < 0.0 || before.cb <= 5.0 || cell.cb <= 5.0 {
+        return None;
+    }
+    Some(((cell.cb - before.cb).abs() * 12.0).min(1.0))
+}
+
+fn mark_neighborhood(grid: &mut [bool], cols: u32, rows: u32, col: u32, row: u32, radius: u32) {
+    let r0 = row.saturating_sub(radius);
+    let r1 = (row + radius).min(rows - 1);
+    let c0 = col.saturating_sub(radius);
+    let c1 = (col + radius).min(cols - 1);
+    for rr in r0..=r1 {
+        for cc in c0..=c1 {
+            grid[(rr * cols + cc) as usize] = true;
+        }
+    }
+}
+
+fn find_root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+fn unite(parent: &mut [usize], a: usize, b: usize) {
+    let ra = find_root(parent, a);
+    let rb = find_root(parent, b);
+    if ra != rb {
+        parent[rb] = ra;
+    }
+}
+
+fn pixel_rect(c0: u32, r0: u32, c1: u32, r1: u32, cell_px: u32, screen_w: u32, screen_h: u32) -> PixelRect {
+    let x0 = c0.saturating_mul(cell_px).min(screen_w);
+    let x1 = c1.saturating_add(1).saturating_mul(cell_px).min(screen_w);
+    let y0 = r0.saturating_mul(cell_px).min(screen_h);
+    let y1 = r1.saturating_add(1).saturating_mul(cell_px).min(screen_h);
+    PixelRect {
+        x: x0 as i32,
+        y: y0 as i32,
+        w: x1.saturating_sub(x0) as i32,
+        h: y1.saturating_sub(y0) as i32,
+    }
+}
+
+fn share_reached(part: u32, whole: u32, fraction: f32) -> bool {
+    if whole == 0 {
+        return false;
+    }
+    let ticks = 10_000u128;
+    let need = (fraction as f64 * ticks as f64).round() as u128;
+    (part as u128) * ticks >= (whole as u128) * need
+}
+
+fn rect_share_reached(rect: &PixelRect, screen_w: u32, screen_h: u32) -> bool {
+    let area = (rect.w as u128).saturating_mul(rect.h as u128);
+    let screen = (screen_w as u128).saturating_mul(screen_h as u128);
+    if screen == 0 {
+        return false;
+    }
+    let ticks = 10_000u128;
+    let need = (FULL_FRACTION as f64 * ticks as f64).round() as u128;
+    area * ticks >= screen * need
+}
+
+fn overlaps(a: PixelRect, b: PixelRect) -> bool {
+    let ax1 = a.x.saturating_add(a.w);
+    let ay1 = a.y.saturating_add(a.h);
+    let bx1 = b.x.saturating_add(b.w);
+    let by1 = b.y.saturating_add(b.h);
+    a.x < bx1 && b.x < ax1 && a.y < by1 && b.y < ay1
+}
+
+fn union_rect(a: PixelRect, b: PixelRect) -> PixelRect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = a.x.saturating_add(a.w).max(b.x.saturating_add(b.w));
+    let y1 = a.y.saturating_add(a.h).max(b.y.saturating_add(b.h));
+    PixelRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+fn merge_overlapping(rects: &mut Vec<PixelRect>) {
+    loop {
+        let mut merged = false;
+        let mut i = 0;
+        while i < rects.len() {
+            let mut j = i + 1;
+            while j < rects.len() {
+                if overlaps(rects[i], rects[j]) {
+                    rects[i] = union_rect(rects[i], rects[j]);
+                    rects.swap_remove(j);
+                    merged = true;
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        if !merged {
+            break;
+        }
+    }
+    rects.sort_by(|a, b| a.y.cmp(&b.y).then(a.x.cmp(&b.x)));
+}
+
 /// Nearest rank on a copy. Index for fraction `p` is `floor(p * (n - 1))`.
 pub(crate) fn present_line(samples_ms: &[f32]) -> String {
     let n = samples_ms.len();
@@ -1045,6 +1307,204 @@ mod tests {
         let after_gap = mem.observe(grid_of(4, 1, 5, 50, cell(0.4, 6.0 + step, 0.0)));
         assert!(after_gap.baseline);
         assert_eq!(mem.load().expect("field after the gap").engine_frame, 5);
+    }
+
+    fn dirty_at(cols: u32, rows: u32, screen_w: u32, screen_h: u32, at: &[(u32, u32)]) -> (CellField, CellField) {
+        let n = (cols * rows) as usize;
+        let mut cells = vec![cell(0.4, 6.0, 0.0); n];
+        for &(c, r) in at {
+            cells[(r * cols + c) as usize].cb = 6.0 + SIG_DIRTY / 12.0;
+        }
+        let prev = CellField {
+            engine_frame: 1,
+            sampled_ns: 1,
+            cols,
+            rows,
+            cell_px: 40,
+            screen_w,
+            screen_h,
+            cells: vec![cell(0.4, 6.0, 0.0); n],
+        };
+        let curr = CellField {
+            engine_frame: 2,
+            sampled_ns: 2,
+            cols,
+            rows,
+            cell_px: 40,
+            screen_w,
+            screen_h,
+            cells,
+        };
+        (prev, curr)
+    }
+
+    #[test]
+    fn hp2_one_dirty_cell_dilates_to_three_by_three() {
+        // 5×5 keeps a 3×3 under the 40% full cut (9/25 of the cells, 36% of the screen).
+        let (prev, curr) = dirty_at(5, 5, 200, 200, &[(2, 2)]);
+        assert_eq!(
+            regions_since(Some(&prev), &curr, &[]),
+            DirtyMap::Regions(vec![PixelRect { x: 40, y: 40, w: 120, h: 120 }]),
+        );
+        let (prev, curr) = dirty_at(5, 5, 200, 200, &[(0, 0)]);
+        assert_eq!(
+            regions_since(Some(&prev), &curr, &[]),
+            DirtyMap::Regions(vec![PixelRect { x: 0, y: 0, w: 80, h: 80 }]),
+        );
+    }
+
+    #[test]
+    fn hp2_a_two_cell_gap_stays_two_rectangles() {
+        // Cols 0 and 3 have two cells between them. The dilated ranges share an edge.
+        let (prev, curr) = dirty_at(8, 5, 320, 200, &[(0, 2), (3, 2)]);
+        assert_eq!(
+            regions_since(Some(&prev), &curr, &[]),
+            DirtyMap::Regions(vec![
+                PixelRect { x: 0, y: 40, w: 80, h: 120 },
+                PixelRect { x: 80, y: 40, w: 120, h: 120 },
+            ]),
+        );
+        // Cols 0 and 2 have one cell between them. The neighborhoods overlap.
+        let (prev, curr) = dirty_at(8, 5, 320, 200, &[(0, 2), (2, 2)]);
+        assert_eq!(
+            regions_since(Some(&prev), &curr, &[]),
+            DirtyMap::Regions(vec![PixelRect { x: 0, y: 40, w: 160, h: 120 }]),
+        );
+        // Diagonal neighbors are one cell apart in 8-connected distance.
+        let (prev, curr) = dirty_at(9, 9, 360, 360, &[(1, 1), (3, 3)]);
+        assert_eq!(
+            regions_since(Some(&prev), &curr, &[]),
+            DirtyMap::Regions(vec![PixelRect { x: 0, y: 0, w: 200, h: 200 }]),
+        );
+    }
+
+    #[test]
+    fn hp2_a_disc_cell_is_not_a_seed() {
+        let masked = CellField {
+            engine_frame: 1,
+            sampled_ns: 1,
+            cols: 1,
+            rows: 1,
+            cell_px: 40,
+            screen_w: 40,
+            screen_h: 40,
+            cells: vec![cell(-1.0, 0.0, 0.0)],
+        };
+        assert_eq!(regions_since(Some(&masked), &masked, &[((0, 0), 40)]), DirtyMap::Unknown);
+
+        let still = CellField {
+            engine_frame: 1,
+            sampled_ns: 1,
+            cols: 1,
+            rows: 1,
+            cell_px: 40,
+            screen_w: 40,
+            screen_h: 40,
+            cells: vec![cell(0.4, 6.0, 0.0)],
+        };
+        assert_eq!(regions_since(Some(&still), &still, &[((0, 0), 40)]), DirtyMap::Clean);
+
+        // The disc cell's signature moved. It is still not a seed.
+        let (prev, curr) = dirty_at(6, 5, 240, 200, &[(1, 1)]);
+        assert_eq!(regions_since(Some(&prev), &curr, &[((40, 40), 40)]), DirtyMap::Clean);
+
+        // Either disc excludes its center. A neighbor's dilation covers the first disc.
+        let (prev, curr) = dirty_at(2, 1, 80, 40, &[(0, 0), (1, 0)]);
+        assert_eq!(
+            regions_since(Some(&prev), &curr, &[((0, 0), 40), ((40, 0), 40)]),
+            DirtyMap::Clean,
+        );
+        let (prev, curr) = dirty_at(6, 5, 240, 200, &[(2, 1)]);
+        assert_eq!(
+            regions_since(Some(&prev), &curr, &[((40, 40), 40)]),
+            DirtyMap::Regions(vec![PixelRect { x: 40, y: 0, w: 120, h: 120 }]),
+        );
+    }
+
+    #[test]
+    fn hp2_full_when_the_field_is_wide_or_busy() {
+        assert_eq!(SIG_DIRTY, 0.25);
+        assert_eq!(FULL_FRACTION, 0.40);
+        assert_eq!(MAX_RECTS, 6);
+
+        // 38 seeds at the left of a 100-cell row dilate to 39 cells, under both cuts.
+        let under: Vec<(u32, u32)> = (0..38).map(|c| (c, 0)).collect();
+        let (prev, curr) = dirty_at(100, 1, 4000, 40, &under);
+        assert!(matches!(regions_since(Some(&prev), &curr, &[]), DirtyMap::Regions(ref rects) if rects.len() == 1));
+
+        // 39 seeds dilate to 40 cells, and that run is also 40% of the screen.
+        let at: Vec<(u32, u32)> = (0..39).map(|c| (c, 0)).collect();
+        let (prev, curr) = dirty_at(100, 1, 4000, 40, &at);
+        assert_eq!(regions_since(Some(&prev), &curr, &[]), DirtyMap::Full);
+
+        let six: Vec<(u32, u32)> = (0..6).map(|i| (i * 5, 0)).collect();
+        let (prev, curr) = dirty_at(100, 1, 4000, 40, &six);
+        match regions_since(Some(&prev), &curr, &[]) {
+            DirtyMap::Regions(rects) => {
+                assert_eq!(rects.len(), 6);
+                assert!(rects.windows(2).all(|pair| pair[0].x < pair[1].x));
+            }
+            other => panic!("six rectangles stayed regions, got {other:?}"),
+        }
+        let seven: Vec<(u32, u32)> = (0..7).map(|i| (i * 5, 0)).collect();
+        let (prev, curr) = dirty_at(100, 1, 4000, 40, &seven);
+        assert_eq!(regions_since(Some(&prev), &curr, &[]), DirtyMap::Full);
+
+        // 4 dilated cells of 25 is under 40%. The 80×80 rect is 64% of a 100×100 screen.
+        let (prev, curr) = dirty_at(5, 5, 100, 100, &[(0, 0)]);
+        assert_eq!(regions_since(Some(&prev), &curr, &[]), DirtyMap::Full);
+    }
+
+    #[test]
+    fn hp2_no_field_is_unknown_and_a_small_step_is_clean() {
+        let (prev, curr) = dirty_at(5, 5, 200, 200, &[(2, 2)]);
+        assert_eq!(regions_since(None, &curr, &[]), DirtyMap::Unknown);
+
+        let small = CellField {
+            engine_frame: 2,
+            sampled_ns: 2,
+            cols: 5,
+            rows: 5,
+            cell_px: 40,
+            screen_w: 200,
+            screen_h: 200,
+            cells: {
+                let mut cells = vec![cell(0.4, 6.0, 0.0); 25];
+                cells[0].cb = 6.0 + (SIG_DIRTY * 0.5) / 12.0;
+                cells
+            },
+        };
+        assert_eq!(regions_since(Some(&prev), &small, &[]), DirtyMap::Clean);
+
+        let gated = CellField {
+            engine_frame: 2,
+            sampled_ns: 2,
+            cols: 5,
+            rows: 5,
+            cell_px: 40,
+            screen_w: 200,
+            screen_h: 200,
+            cells: {
+                let mut cells = vec![cell(0.4, 6.0, 0.0); 25];
+                cells[0].cb = 5.0;
+                cells
+            },
+        };
+        assert_eq!(regions_since(Some(&prev), &gated, &[]), DirtyMap::Clean);
+
+        let reshaped = CellField {
+            engine_frame: 2,
+            sampled_ns: 2,
+            cols: 25,
+            rows: 1,
+            cell_px: 40,
+            screen_w: 1000,
+            screen_h: 40,
+            cells: vec![cell(0.4, 6.0 + SIG_DIRTY / 12.0, 0.0); 25],
+        };
+        assert_eq!(regions_since(Some(&prev), &reshaped, &[]), DirtyMap::Unknown);
+
+        assert!(matches!(regions_since(Some(&prev), &curr, &[]), DirtyMap::Regions(_)));
     }
 }
 
