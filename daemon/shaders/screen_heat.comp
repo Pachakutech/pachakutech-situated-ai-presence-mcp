@@ -33,6 +33,19 @@ layout(std430, set = 0, binding = 1) buffer HeatCells {
     Cell cells[];
 };
 
+// text, color, and edge after blank_highlight. The heat blend consumes them.
+// pad is 0. One vec4 per grid cell: not the seat, not the mark slots.
+struct PictureTerm {
+    float text;
+    float color;
+    float edge;
+    float pad;
+};
+
+layout(std430, set = 0, binding = 2) buffer PictureTerms {
+    PictureTerm terms[];
+};
+
 layout(push_constant) uniform PC {
     layout(offset = 0) vec2 screen_size;
     layout(offset = 8) float cell_size;
@@ -94,6 +107,11 @@ void main() {
         return;
     }
     uint id = row * pc.cols + col;
+    // A return before the blend store leaves zeros. keep_unseen still owns luma.
+    terms[id].text = 0.0;
+    terms[id].color = 0.0;
+    terms[id].edge = 0.0;
+    terms[id].pad = 0.0;
     vec2 origin = vec2(float(col), float(row)) * pc.cell_size;
     vec2 center = origin + vec2(pc.cell_size * 0.5);
     if (in_disc(center)) {
@@ -280,6 +298,10 @@ void main() {
 
     float heat = pc.w0.x * text + pc.w0.y * selection + pc.w0.z * edge + pc.w0.w * color
         + pc.w1.x * motion + pc.w1.y * changing;
+    terms[id].text = text;
+    terms[id].color = color;
+    terms[id].edge = edge;
+    terms[id].pad = 0.0;
     cells[id].heat = max(heat, 0.0);
     cells[id].luma = mean_l;
     cells[id].cb = sig + 10.0;
