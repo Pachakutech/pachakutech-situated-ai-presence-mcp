@@ -2,7 +2,7 @@
 
 The measured results of the heat tickets. Each section is appended after a session on this machine, from the script named in that section, with the date, the commit the daemon was built from, and how long each stretch ran.
 
-HP0.4 has been run. The other sections have not.
+HP0.4 and HP4.5 have been run. The other sections have not.
 
 The raw daemon log stays out of the repo. A full log can carry whatever else the process printed during the stretch. The committed record is the script's block and the verdict, not the log. Screen words are not copied into this file.
 
@@ -105,9 +105,70 @@ This section decides whether the switch becomes the default. Until it exists, th
 
 ## HP4.5 — still pictures
 
-Not run.
+Run on 2026-12-21. Daemon commit `2d8fbeb` (`heat: propose a still picture from terms the shader discards`). The release binary was staged at 19:15 and is identical to `daemon/target/release/presence-daemon`. The process was restarted at 19:16 with `PRESENCE_PICTURES=1`. `PRESENCE_SCREEN_REGIONS` was unset. `COLOR_MIN` stayed 0.25 and `EDGE_MIN` stayed 0.50. The raw logs stayed in `/tmp` and are not in this repo.
 
-Reading, a still picture, and one video, with `PRESENCE_PICTURES=1`. Reading and video should show no line with `stable` greater than 0. The still picture should show at least one stable region. Present p50 is set beside the HP0.4 number. A video line with `stable` greater than 0 means P5 does not start.
+Duration is the span of `[heat]` `frame` values divided by 10, the same rule as HP0.4. `[present]` writes one line a second. Those counts are 131, 61, and 121, so that clock covers less of each stretch than the frame span.
+
+A scrolled reading pass and a thumbnail picture pass were discarded. The slices below are the page left still, the fullscreen picture, and the fullscreen video.
+
+Reading and video should show no line with `stable` greater than 0. The still picture should show at least one stable region. Present p50 sits beside the HP0.4 number. A still picture with no stable region, or a video line with `stable` greater than 0, means P5 does not start.
+
+Script: `scripts/heat_baseline.py`. Picture counts are from the `[pictures]` lines in the same slices. The script does not read those lines.
+
+### Reading — 179.5 s
+
+```
+heat n=525
+sig_any median=0.0000 p95=0.0015
+sig25 median=0.0000 p95=0.0000
+sig100 median=0.0000 p95=0.0000
+motion25 median=0.0000 p95=0.0000
+ocr n=98 median_ms=1318 p95_ms=1555
+present n=131 p50_ms=0.3 p99_ms=0.7
+```
+
+1161 picture lines. 1159 are `stable=0`. Two are `stable=1`, both `seeds=89 regions=1`:
+
+```
+[pictures] frame=11549 seeds=89 regions=1 stable=1 capped=0 bytes=20736
+[pictures] frame=11550 seeds=89 regions=1 stable=1 capped=0 bytes=20736
+```
+
+The picture line before that pair and the next one are `stable=0` with the same 89 seeds. 521 picture lines have `regions=0` and 640 have `regions=1`.
+
+### Still picture — 82.7 s
+
+```
+heat n=245
+sig_any median=0.0000 p95=0.0069
+sig25 median=0.0000 p95=0.0008
+sig100 median=0.0000 p95=0.0000
+motion25 median=0.0000 p95=0.0000
+ocr n=130 median_ms=377 p95_ms=956
+present n=61 p50_ms=0.3 p99_ms=0.7
+```
+
+537 picture lines. Every one is `regions=0` and `stable=0`. Seeds stayed between 49 and 72.
+
+### Video — 163.6 s
+
+```
+heat n=455
+sig_any median=0.9606 p95=0.9799
+sig25 median=0.0471 p95=0.1250
+sig100 median=0.0008 p95=0.0085
+motion25 median=0.0617 p95=0.4174
+ocr n=298 median_ms=300 p95_ms=1457
+present n=121 p50_ms=0.3 p99_ms=0.7
+```
+
+1046 picture lines. Every one is `stable=0`. `regions=0` on 962 lines, `regions=1` on 77, and `regions=2` on 7. Seeds ran from 5 to 191.
+
+### Verdict
+
+Reading logged `stable=1` on two lines, so that clause is not met. The still picture logged no region, so it has no stable region and that clause is not met. The video logged no line with `stable` greater than 0, so that clause is met. Present p50 is 0.3 ms and p99 is 0.7 ms on all three stretches, beside the HP0.4 baseline of p50 0.3–0.5 ms and p99 0.7–1.1 ms.
+
+P5 does not start. A still-picture stretch with no stable region means the crop would run on the wrong rectangles. The constants stay where P4 put them.
 
 ## HP5.5 — crop beside the present loop
 
