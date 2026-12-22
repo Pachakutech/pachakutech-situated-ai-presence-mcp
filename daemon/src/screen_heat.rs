@@ -497,6 +497,11 @@ impl ScreenHeat {
         }
     }
 
+    /// The slot the sampler reads. The overlay thread is the only writer.
+    pub fn field_slot(&self) -> Arc<CellFieldSlot> {
+        self.fields.share()
+    }
+
     pub fn lens_set_layout(&self) -> vk::DescriptorSetLayout {
         self.lens_set_layout
     }
@@ -539,10 +544,10 @@ fn div_up(n: u32, d: u32) -> u32 {
 
 /// One cell's signature. `cb` is the shader's crossing value plus 10, not chroma.
 #[derive(Clone, Copy)]
-struct CellSample {
-    luma: f32,
-    cb: f32,
-    cr: f32,
+pub(crate) struct CellSample {
+    pub(crate) luma: f32,
+    pub(crate) cb: f32,
+    pub(crate) cr: f32,
 }
 
 struct SigDelta {
@@ -633,33 +638,54 @@ fn heat_log_line(engine_frame: u64, cols: u32, rows: u32, delta: &SigDelta, byte
 }
 
 /// The grid `collect` just read. `cells.len()` is `cols * rows`.
-struct CellField {
-    engine_frame: u64,
-    sampled_ns: u64,
-    cols: u32,
-    rows: u32,
-    cell_px: u32,
-    screen_w: u32,
-    screen_h: u32,
-    cells: Vec<CellSample>,
+pub(crate) struct CellField {
+    pub(crate) engine_frame: u64,
+    pub(crate) sampled_ns: u64,
+    pub(crate) cols: u32,
+    pub(crate) rows: u32,
+    pub(crate) cell_px: u32,
+    pub(crate) screen_w: u32,
+    pub(crate) screen_h: u32,
+    pub(crate) cells: Vec<CellSample>,
 }
 
-/// Newest field wins. `load` clones the `Arc` and drops the guard before the caller reads `cells`.
-struct CellFieldSlot {
-    inner: Mutex<Option<Arc<CellField>>>,
+struct Published {
+    prev: Option<Arc<CellField>>,
+    curr: Arc<CellField>,
+}
+
+/// Newest field wins. `load` and `pair` clone the `Arc`s and drop the guard
+/// before the caller reads `cells`. Storing a field keeps the one it replaced,
+/// so a reader can diff the pair. `None` drops both.
+pub(crate) struct CellFieldSlot {
+    inner: Mutex<Option<Published>>,
 }
 
 impl CellFieldSlot {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { inner: Mutex::new(None) }
     }
 
-    fn store(&self, next: Option<Arc<CellField>>) {
-        *self.inner.lock().expect("cell field poisoned") = next;
+    pub(crate) fn store(&self, next: Option<Arc<CellField>>) {
+        let mut guard = self.inner.lock().expect("cell field poisoned");
+        *guard = match next {
+            None => None,
+            Some(curr) => {
+                let prev = guard.as_ref().map(|published| Arc::clone(&published.curr));
+                Some(Published { prev, curr })
+            }
+        };
     }
 
     fn load(&self) -> Option<Arc<CellField>> {
-        self.inner.lock().expect("cell field poisoned").clone()
+        self.inner.lock().expect("cell field poisoned").as_ref().map(|published| Arc::clone(&published.curr))
+    }
+
+    /// `(prev, curr)`. `prev` is `None` after a clear or the first grid of a shape.
+    pub(crate) fn pair(&self) -> Option<(Option<Arc<CellField>>, Arc<CellField>)> {
+        let guard = self.inner.lock().expect("cell field poisoned");
+        let published = guard.as_ref()?;
+        Some((published.prev.clone(), Arc::clone(&published.curr)))
     }
 }
 
@@ -677,7 +703,7 @@ struct GridSample {
 /// The slot, plus the shape of the last grid that was read. A new `cols`/`rows`
 /// publishes `None` for that grid. The next grid of the new shape publishes the field.
 struct FieldMemory {
-    slot: CellFieldSlot,
+    slot: Arc<CellFieldSlot>,
     seen: bool,
     cols: u32,
     rows: u32,
@@ -685,7 +711,11 @@ struct FieldMemory {
 
 impl FieldMemory {
     fn new() -> Self {
-        Self { slot: CellFieldSlot::new(), seen: false, cols: 0, rows: 0 }
+        Self { slot: Arc::new(CellFieldSlot::new()), seen: false, cols: 0, rows: 0 }
+    }
+
+    fn share(&self) -> Arc<CellFieldSlot> {
+        Arc::clone(&self.slot)
     }
 
     fn load(&self) -> Option<Arc<CellField>> {
@@ -728,15 +758,15 @@ impl FieldMemory {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PixelRect {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+pub(crate) struct PixelRect {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) w: i32,
+    pub(crate) h: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum DirtyMap {
+pub(crate) enum DirtyMap {
     Clean,
     Regions(Vec<PixelRect>),
     Full,
@@ -744,7 +774,7 @@ enum DirtyMap {
 }
 
 /// `structure` at or above this is a dirty cell. Same cut as `sig25`.
-const SIG_DIRTY: f32 = 0.25;
+pub(crate) const SIG_DIRTY: f32 = 0.25;
 /// Dilated cells at or above this share of the measured cells are `Full`.
 const FULL_FRACTION: f32 = 0.40;
 /// More rectangles than this are `Full`.
@@ -757,8 +787,18 @@ const MAX_RECTS: usize = 6;
 /// which is a gap of one cell. A two-cell gap only shares an edge, and that
 /// stays two rectangles.
 fn regions_since(prev: Option<&CellField>, curr: &CellField, discs: &[((i32, i32), i32)]) -> DirtyMap {
+    region_read(prev, curr, discs).map
+}
+
+pub(crate) struct RegionRead {
+    pub map: DirtyMap,
+    /// Dilated cells over measured cells, once that ratio exists.
+    pub fraction: Option<f32>,
+}
+
+pub(crate) fn region_read(prev: Option<&CellField>, curr: &CellField, discs: &[((i32, i32), i32)]) -> RegionRead {
     let Some(prev) = prev else {
-        return DirtyMap::Unknown;
+        return RegionRead { map: DirtyMap::Unknown, fraction: None };
     };
     let cols = curr.cols;
     let rows = curr.rows;
@@ -770,7 +810,7 @@ fn regions_since(prev: Option<&CellField>, curr: &CellField, discs: &[((i32, i32
         || prev.rows != rows
         || prev.cells.len() != n
     {
-        return DirtyMap::Unknown;
+        return RegionRead { map: DirtyMap::Unknown, fraction: None };
     }
     let mut measured = 0u32;
     for cell in &curr.cells {
@@ -779,7 +819,7 @@ fn regions_since(prev: Option<&CellField>, curr: &CellField, discs: &[((i32, i32
         }
     }
     if measured == 0 {
-        return DirtyMap::Unknown;
+        return RegionRead { map: DirtyMap::Unknown, fraction: None };
     }
 
     let px = curr.cell_px.max(1) as f32;
@@ -802,7 +842,7 @@ fn regions_since(prev: Option<&CellField>, curr: &CellField, discs: &[((i32, i32
         }
     }
     if !seed.iter().any(|&is| is) {
-        return DirtyMap::Clean;
+        return RegionRead { map: DirtyMap::Clean, fraction: Some(0.0) };
     }
 
     let mut dilated = vec![false; n];
@@ -815,8 +855,9 @@ fn regions_since(prev: Option<&CellField>, curr: &CellField, discs: &[((i32, i32
         }
     }
     let dilated_n = dilated.iter().filter(|&&on| on).count() as u32;
+    let fraction = Some(dilated_n as f32 / measured as f32);
     if share_reached(dilated_n, measured, FULL_FRACTION) {
-        return DirtyMap::Full;
+        return RegionRead { map: DirtyMap::Full, fraction };
     }
 
     let mut parent: Vec<usize> = (0..n).collect();
@@ -871,12 +912,12 @@ fn regions_since(prev: Option<&CellField>, curr: &CellField, discs: &[((i32, i32
     rects.sort_by(|a, b| a.y.cmp(&b.y).then(a.x.cmp(&b.x)));
     merge_overlapping(&mut rects);
     if rects.len() > MAX_RECTS {
-        return DirtyMap::Full;
+        return RegionRead { map: DirtyMap::Full, fraction };
     }
     if rects.iter().any(|rect| rect_share_reached(rect, curr.screen_w, curr.screen_h)) {
-        return DirtyMap::Full;
+        return RegionRead { map: DirtyMap::Full, fraction };
     }
-    DirtyMap::Regions(rects)
+    RegionRead { map: DirtyMap::Regions(rects), fraction }
 }
 
 fn cell_structure(before: &CellSample, cell: &CellSample) -> Option<f32> {
@@ -1505,6 +1546,29 @@ mod tests {
         assert_eq!(regions_since(Some(&prev), &reshaped, &[]), DirtyMap::Unknown);
 
         assert!(matches!(regions_since(Some(&prev), &curr, &[]), DirtyMap::Regions(_)));
+    }
+
+    #[test]
+    fn hp3_the_published_pair_is_the_field_and_the_one_it_replaced() {
+        let mut mem = FieldMemory::new();
+        mem.observe(grid_of(2, 2, 1, 10, cell(0.4, 6.0, 0.0)));
+        mem.observe(grid_of(2, 2, 2, 20, cell(0.4, 6.0, 0.0)));
+        let (prev, curr) = mem.slot.pair().expect("pair");
+        let prev = prev.expect("replaced field");
+        assert_eq!(prev.engine_frame, 1);
+        assert_eq!(curr.engine_frame, 2);
+        assert_eq!(region_read(Some(&prev), &curr, &[]).map, DirtyMap::Clean);
+
+        mem.observe(grid_of(4, 1, 3, 30, cell(0.4, 6.0, 0.0)));
+        assert!(mem.slot.pair().is_none());
+        mem.observe(grid_of(4, 1, 4, 40, cell(0.4, 6.0, 0.0)));
+        let (prev, curr) = mem.slot.pair().expect("field after the change");
+        assert!(prev.is_none());
+        assert_eq!(curr.engine_frame, 4);
+        assert_eq!(region_read(prev.as_deref(), &curr, &[]).map, DirtyMap::Unknown);
+
+        mem.invalidate();
+        assert!(mem.slot.pair().is_none());
     }
 }
 

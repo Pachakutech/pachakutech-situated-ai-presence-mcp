@@ -5,9 +5,14 @@
 //! one frame-coherent message: columns of equal length, every word from that
 //! single copy. The overlay loop does not wait. A query reads the latest
 //! complete message, and a message older than [`MAX_AGE`] is not offered.
+//!
+//! `PRESENCE_SCREEN_REGIONS=1` consults the published heat field. A clean
+//! field keeps the posted reading and does not run Tesseract. Any other
+//! value, including unset, reads the whole frame.
 
 use crate::actors::ingress::screen_wlr::WlrScreenSource;
 use crate::actors::ingress::{FrameSource, IngressFrame};
+use crate::screen_heat::{region_read, CellField, CellFieldSlot, DirtyMap, PixelRect};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Command;
@@ -20,6 +25,12 @@ use std::time::{Duration, Instant};
 pub const MAX_AGE: Duration = Duration::from_secs(8);
 /// Do not start another copy sooner than the engine's capture interval.
 const MIN_GAP: Duration = Duration::from_millis(100);
+/// `sampled_ns` older than this is not a field to skip or crop from.
+const FIELD_STALE_NS: u64 = 500_000_000;
+/// A clean field still rereads the whole frame on this period. Crops do not reset it.
+const FULL_READ_AFTER: Duration = Duration::from_secs(30);
+/// At most one hold line per second.
+const HOLD_LOG_AFTER: Duration = Duration::from_secs(1);
 
 /// Disc rectangle and the engine capture counter. The overlay writes these.
 /// The worker only reads them.
@@ -65,6 +76,12 @@ impl Reading {
     }
 }
 
+struct Held {
+    words: usize,
+    pixel_age_ms: u128,
+    engine_frame: u64,
+}
+
 pub struct TextMemory {
     reading: Mutex<Option<Reading>>,
     glass: Arc<GlassStamp>,
@@ -90,6 +107,29 @@ impl TextMemory {
 
     pub fn clear(&self) {
         *self.reading.lock().expect("screen text poisoned") = None;
+    }
+
+    fn has_reading(&self) -> bool {
+        self.reading.lock().expect("screen text poisoned").is_some()
+    }
+
+    fn copy_reading(&self) -> Option<Reading> {
+        self.reading.lock().expect("screen text poisoned").clone()
+    }
+
+    /// Refresh `at` and `worked` without a new `seq`. `captured_at` is the
+    /// instant just before the copy that produced these words, and it does
+    /// not move here.
+    fn hold(&self, now: Instant, captured_at: Instant) -> Option<Held> {
+        let mut guard = self.reading.lock().expect("screen text poisoned");
+        let reading = guard.as_mut()?;
+        reading.at = now;
+        reading.worked = now.saturating_duration_since(captured_at);
+        Some(Held {
+            words: reading.text.len(),
+            pixel_age_ms: reading.worked.as_millis(),
+            engine_frame: reading.engine_frame,
+        })
     }
 
     pub fn snapshot(&self, now: Instant) -> Option<Reading> {
@@ -223,6 +263,434 @@ fn write_ppm(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> st
     file.write_all(&rgb)
 }
 
+/// True only for the string `1`. Unset, empty, and every other value stay off.
+fn regions_choice(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+#[derive(Default)]
+struct SamplerClock {
+    last_full: Option<Instant>,
+    captured_at: Option<Instant>,
+    size_noted: bool,
+    last_hold_log: Option<Instant>,
+}
+
+enum Plan {
+    Hold,
+    Whole { n: usize, fraction: f32 },
+    Crop { rects: Vec<PixelRect>, fraction: f32, screen_w: u32, screen_h: u32 },
+}
+
+enum Step {
+    Gap { started: Instant },
+    Miss,
+    Source(String),
+    Ocr(String),
+}
+
+fn full_due(posted: bool, last_full: Option<Instant>, now: Instant) -> bool {
+    if !posted {
+        return true;
+    }
+    match last_full {
+        None => true,
+        Some(at) => now.saturating_duration_since(at) >= FULL_READ_AFTER,
+    }
+}
+
+fn field_stale(curr: &CellField, now_ns: u64, glass_frame: u64) -> bool {
+    now_ns.saturating_sub(curr.sampled_ns) > FIELD_STALE_NS || curr.engine_frame.saturating_add(2) < glass_frame
+}
+
+/// What this pass should do, before any copy. A two-cell gap stays two
+/// rectangles; the shared edge is not a merge.
+fn plan_regions(
+    posted: bool,
+    last_full: Option<Instant>,
+    now: Instant,
+    now_ns: u64,
+    glass_frame: u64,
+    pair: Option<(Option<std::sync::Arc<CellField>>, std::sync::Arc<CellField>)>,
+    discs: &[((i32, i32), i32)],
+) -> Plan {
+    if full_due(posted, last_full, now) {
+        return Plan::Whole { n: 0, fraction: 1.0 };
+    }
+    let Some((prev, curr)) = pair else {
+        return Plan::Whole { n: 0, fraction: 1.0 };
+    };
+    if field_stale(&curr, now_ns, glass_frame) {
+        return Plan::Whole { n: 0, fraction: 1.0 };
+    }
+    let read = region_read(prev.as_deref(), &curr, discs);
+    let fraction = read.fraction.unwrap_or(1.0);
+    match read.map {
+        DirtyMap::Clean => Plan::Hold,
+        DirtyMap::Regions(rects) => Plan::Crop {
+            rects,
+            fraction,
+            screen_w: curr.screen_w,
+            screen_h: curr.screen_h,
+        },
+        DirtyMap::Full | DirtyMap::Unknown => Plan::Whole { n: 0, fraction },
+    }
+}
+
+fn glass_discs(memory: &TextMemory) -> [((i32, i32), i32); 1] {
+    let glass = memory.glass();
+    [(
+        (glass.disc_x.load(Ordering::Relaxed), glass.disc_y.load(Ordering::Relaxed)),
+        glass.disc_side.load(Ordering::Relaxed),
+    )]
+}
+
+fn regions_log_line(n: usize, fraction: f32, full: bool) -> String {
+    format!("[screen-text] regions n={n} fraction={fraction:.4} full={}", if full { 1 } else { 0 })
+}
+
+fn hold_log_line(words: usize, pixel_age_ms: u128, engine_frame: u64) -> String {
+    format!("[screen-text] hold words={words} pixel_age_ms={pixel_age_ms} engine_frame={engine_frame}")
+}
+
+fn field_size_line(fw: u32, fh: u32) -> String {
+    format!("[screen-text] field size {fw}x{fh}; reading the whole frame")
+}
+
+fn take_size_note(noted: &mut bool, fw: u32, fh: u32) -> Option<String> {
+    if *noted {
+        return None;
+    }
+    *noted = true;
+    Some(field_size_line(fw, fh))
+}
+
+fn should_log_hold(last: &mut Option<Instant>, now: Instant) -> bool {
+    let due = match *last {
+        None => true,
+        Some(at) => now.saturating_duration_since(at) >= HOLD_LOG_AFTER,
+    };
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
+fn word_center_in(x: i32, y: i32, w: i32, h: i32, rect: PixelRect) -> bool {
+    let cx = x.saturating_add(w / 2);
+    let cy = y.saturating_add(h / 2);
+    cx >= rect.x && cy >= rect.y && cx < rect.x.saturating_add(rect.w) && cy < rect.y.saturating_add(rect.h)
+}
+
+fn merge_crops(posted: Option<&Reading>, succeeded: &[(PixelRect, Reading)], width: u32, height: u32) -> Reading {
+    let mut text = Vec::new();
+    let mut x = Vec::new();
+    let mut y = Vec::new();
+    let mut w = Vec::new();
+    let mut h = Vec::new();
+    let mut conf = Vec::new();
+    if let Some(posted) = posted.filter(|reading| reading.coherent()) {
+        for i in 0..posted.text.len() {
+            let inside = succeeded
+                .iter()
+                .any(|(rect, _)| word_center_in(posted.x[i], posted.y[i], posted.w[i], posted.h[i], *rect));
+            if inside {
+                continue;
+            }
+            text.push(posted.text[i].clone());
+            x.push(posted.x[i]);
+            y.push(posted.y[i]);
+            w.push(posted.w[i]);
+            h.push(posted.h[i]);
+            conf.push(posted.conf[i]);
+        }
+    }
+    for (_, crop) in succeeded {
+        text.extend(crop.text.iter().cloned());
+        x.extend_from_slice(&crop.x);
+        y.extend_from_slice(&crop.y);
+        w.extend_from_slice(&crop.w);
+        h.extend_from_slice(&crop.h);
+        conf.extend_from_slice(&crop.conf);
+    }
+    Reading {
+        seq: 0,
+        engine_frame: 0,
+        at: Instant::now(),
+        worked: Duration::ZERO,
+        width,
+        height,
+        text,
+        x,
+        y,
+        w,
+        h,
+        conf,
+    }
+}
+
+fn offset_words(reading: &mut Reading, origin_x: i32, origin_y: i32) {
+    for x in &mut reading.x {
+        *x = x.saturating_add(origin_x);
+    }
+    for y in &mut reading.y {
+        *y = y.saturating_add(origin_y);
+    }
+}
+
+fn crop_rgba(frame: &IngressFrame, rect: PixelRect) -> Result<(u32, u32, Vec<u8>, i32, i32), String> {
+    if frame.width == 0 || frame.height == 0 || rect.w <= 0 || rect.h <= 0 {
+        return Err("crop missed the frame".into());
+    }
+    let x0 = rect.x.max(0) as u32;
+    let y0 = rect.y.max(0) as u32;
+    if x0 >= frame.width || y0 >= frame.height {
+        return Err("crop missed the frame".into());
+    }
+    let x1 = (rect.x.saturating_add(rect.w).max(0) as u32).min(frame.width);
+    let y1 = (rect.y.saturating_add(rect.h).max(0) as u32).min(frame.height);
+    if x0 >= x1 || y0 >= y1 {
+        return Err("crop missed the frame".into());
+    }
+    let width = x1 - x0;
+    let height = y1 - y0;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for row in y0..y1 {
+        let start = ((row * frame.width + x0) * 4) as usize;
+        let end = start + (width as usize) * 4;
+        if end > frame.rgba.len() {
+            return Err("crop ran past the frame".into());
+        }
+        rgba.extend_from_slice(&frame.rgba[start..end]);
+    }
+    Ok((width, height, rgba, x0 as i32, y0 as i32))
+}
+
+fn ocr_crop(frame: &IngressFrame, rect: PixelRect, dir: &std::path::Path) -> Result<Reading, String> {
+    let (width, height, rgba, origin_x, origin_y) = crop_rgba(frame, rect)?;
+    let ppm = dir.join("crop.ppm");
+    let base = dir.join("crop");
+    write_ppm(&ppm, width, height, &rgba).map_err(|e| format!("ppm: {e}"))?;
+    let output = Command::new("tesseract")
+        .arg(&ppm)
+        .arg(&base)
+        .args(["--psm", "6", "tsv"])
+        .output()
+        .map_err(|e| format!("tesseract: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("tesseract exited {}: {err}", output.status));
+    }
+    let tsv_path = PathBuf::from(format!("{}.tsv", base.display()));
+    let tsv = std::fs::read_to_string(&tsv_path).map_err(|e| format!("tsv: {e}"))?;
+    let (text, x, y, w, h, conf) = parse_tsv(&tsv);
+    let mut reading = Reading {
+        seq: 0,
+        engine_frame: 0,
+        at: Instant::now(),
+        worked: Duration::ZERO,
+        width,
+        height,
+        text,
+        x,
+        y,
+        w,
+        h,
+        conf,
+    };
+    // The rectangle's origin on the frame. Clamping is that origin when the
+    // rectangle started off the glass.
+    offset_words(&mut reading, origin_x, origin_y);
+    Ok(reading)
+}
+
+fn publish_pass(
+    memory: &TextMemory,
+    seq: &mut u64,
+    mut reading: Reading,
+    engine_frame: u64,
+    started: Instant,
+    regions_line: Option<String>,
+) -> bool {
+    *seq += 1;
+    reading.seq = *seq;
+    reading.engine_frame = engine_frame;
+    reading.at = Instant::now();
+    reading.worked = started.elapsed();
+    let n = reading.text.len();
+    let ms = reading.worked.as_millis();
+    let w = reading.width;
+    let h = reading.height;
+    if memory.publish(reading) {
+        eprintln!("[screen-text] {n} words in {ms}ms (engine frame {engine_frame})");
+        eprintln!("{}", pass_log_line(n, ms, engine_frame, w, h));
+        if let Some(line) = regions_line {
+            eprintln!("{line}");
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn begin_capture(source: &mut dyn FrameSource, memory: &TextMemory) -> Result<(u64, Instant, IngressFrame), Step> {
+    let started = Instant::now();
+    let engine_frame = memory.glass().frame.load(Ordering::Relaxed);
+    match source.next_frame() {
+        Ok(Some(mut frame)) => {
+            let glass = memory.glass();
+            blank_disc(
+                &mut frame.rgba,
+                frame.width,
+                frame.height,
+                glass.disc_x.load(Ordering::Relaxed),
+                glass.disc_y.load(Ordering::Relaxed),
+                glass.disc_side.load(Ordering::Relaxed),
+            );
+            Ok((engine_frame, started, frame))
+        }
+        Ok(None) => Err(Step::Miss),
+        Err(error) => Err(Step::Source(error)),
+    }
+}
+
+fn finish_full<F>(
+    memory: &TextMemory,
+    clock: &mut SamplerClock,
+    seq: &mut u64,
+    now: Instant,
+    frame: &IngressFrame,
+    engine_frame: u64,
+    started: Instant,
+    dir: &std::path::Path,
+    regions_line: Option<String>,
+    ocr_full: &mut F,
+) -> Step
+where
+    F: FnMut(&IngressFrame, &std::path::Path) -> Result<Reading, String>,
+{
+    match ocr_full(frame, dir) {
+        Ok(reading) => {
+            if publish_pass(memory, seq, reading, engine_frame, started, regions_line) {
+                clock.captured_at = Some(started);
+                clock.last_full = Some(now);
+            }
+            Step::Gap { started }
+        }
+        Err(error) => Step::Ocr(error),
+    }
+}
+
+fn read_frame<F>(
+    memory: &TextMemory,
+    clock: &mut SamplerClock,
+    seq: &mut u64,
+    now: Instant,
+    source: &mut dyn FrameSource,
+    dir: &std::path::Path,
+    regions_line: Option<String>,
+    ocr_full: &mut F,
+) -> Step
+where
+    F: FnMut(&IngressFrame, &std::path::Path) -> Result<Reading, String>,
+{
+    match begin_capture(source, memory) {
+        Ok((engine_frame, started, frame)) => {
+            finish_full(memory, clock, seq, now, &frame, engine_frame, started, dir, regions_line, ocr_full)
+        }
+        Err(step) => step,
+    }
+}
+
+fn service_pass<F, C>(
+    regions: bool,
+    memory: &TextMemory,
+    fields: &CellFieldSlot,
+    clock: &mut SamplerClock,
+    seq: &mut u64,
+    now: Instant,
+    now_ns: u64,
+    source: &mut dyn FrameSource,
+    dir: &std::path::Path,
+    ocr_full: &mut F,
+    ocr_one: &mut C,
+) -> Step
+where
+    F: FnMut(&IngressFrame, &std::path::Path) -> Result<Reading, String>,
+    C: FnMut(&IngressFrame, PixelRect, &std::path::Path) -> Result<Reading, String>,
+{
+    if !regions {
+        return read_frame(memory, clock, seq, now, source, dir, None, ocr_full);
+    }
+    let posted = memory.has_reading();
+    if full_due(posted, clock.last_full, now) {
+        let line = Some(regions_log_line(0, 1.0, true));
+        return read_frame(memory, clock, seq, now, source, dir, line, ocr_full);
+    }
+    let glass_frame = memory.glass().frame.load(Ordering::Relaxed);
+    let plan = plan_regions(posted, clock.last_full, now, now_ns, glass_frame, fields.pair(), &glass_discs(memory));
+    match plan {
+        Plan::Hold => {
+            let Some(captured_at) = clock.captured_at else {
+                let line = Some(regions_log_line(0, 1.0, true));
+                return read_frame(memory, clock, seq, now, source, dir, line, ocr_full);
+            };
+            if let Some(held) = memory.hold(now, captured_at) {
+                if should_log_hold(&mut clock.last_hold_log, now) {
+                    eprintln!("{}", hold_log_line(held.words, held.pixel_age_ms, held.engine_frame));
+                }
+            }
+            Step::Gap { started: now }
+        }
+        Plan::Whole { n, fraction } => {
+            let line = Some(regions_log_line(n, fraction, true));
+            read_frame(memory, clock, seq, now, source, dir, line, ocr_full)
+        }
+        Plan::Crop { rects, fraction, screen_w, screen_h } => {
+            let (engine_frame, started, frame) = match begin_capture(source, memory) {
+                Ok(captured) => captured,
+                Err(step) => return step,
+            };
+            if frame.width != screen_w || frame.height != screen_h {
+                if let Some(line) = take_size_note(&mut clock.size_noted, screen_w, screen_h) {
+                    eprintln!("{line}");
+                }
+                let line = Some(regions_log_line(rects.len(), 1.0, true));
+                return finish_full(
+                    memory,
+                    clock,
+                    seq,
+                    now,
+                    &frame,
+                    engine_frame,
+                    started,
+                    dir,
+                    line,
+                    ocr_full,
+                );
+            }
+            clock.size_noted = false;
+            let posted_words = memory.copy_reading();
+            let mut succeeded = Vec::new();
+            for rect in &rects {
+                match ocr_one(&frame, *rect, dir) {
+                    Ok(reading) => succeeded.push((*rect, reading)),
+                    Err(error) => eprintln!("[screen-text] crop failed: {error}"),
+                }
+            }
+            if succeeded.is_empty() {
+                return Step::Gap { started };
+            }
+            let reading = merge_crops(posted_words.as_ref(), &succeeded, frame.width, frame.height);
+            let line = Some(regions_log_line(rects.len(), fraction, false));
+            if publish_pass(memory, seq, reading, engine_frame, started, line) {
+                clock.captured_at = Some(started);
+            }
+            Step::Gap { started }
+        }
+    }
+}
+
 fn pass_log_line(words: usize, ms: u128, engine_frame: u64, w: u32, h: u32) -> String {
     format!("[screen-text] pass words={words} ms={ms} engine_frame={engine_frame} w={w} h={h}")
 }
@@ -263,16 +731,20 @@ fn ocr_frame(frame: &IngressFrame, dir: &std::path::Path) -> Result<Reading, Str
 
 /// Lazy worker. One copy, one recognizer pass, one posted message. The thread
 /// owns its Wayland connection and drops it while the session is hidden.
-pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>) {
+/// The region switch is read once, through `regions_choice`.
+pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>, fields: Arc<CellFieldSlot>) {
+    let regions = regions_choice(std::env::var("PRESENCE_SCREEN_REGIONS").ok().as_deref());
     let _ = thread::Builder::new().name("screen-text".into()).spawn(move || {
         let dir = std::env::temp_dir().join("presence-screen-text");
         let _ = std::fs::create_dir_all(&dir);
         let mut src: Option<WlrScreenSource> = None;
         let mut seq = 0u64;
+        let mut clock = SamplerClock::default();
         loop {
             if !enabled.load(Ordering::Relaxed) {
                 memory.clear();
                 src = None;
+                clock = SamplerClock::default();
                 thread::sleep(Duration::from_millis(200));
                 continue;
             }
@@ -286,58 +758,39 @@ pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>) {
                     }
                 }
             }
-            let started = Instant::now();
-            let engine_frame = memory.glass().frame.load(Ordering::Relaxed);
-            let captured = src.as_mut().unwrap().next_frame();
-            let frame = match captured {
-                Ok(Some(mut frame)) => {
-                    let glass = memory.glass();
-                    blank_disc(
-                        &mut frame.rgba,
-                        frame.width,
-                        frame.height,
-                        glass.disc_x.load(Ordering::Relaxed),
-                        glass.disc_y.load(Ordering::Relaxed),
-                        glass.disc_side.load(Ordering::Relaxed),
-                    );
-                    frame
+            let step = service_pass(
+                regions,
+                &memory,
+                &fields,
+                &mut clock,
+                &mut seq,
+                Instant::now(),
+                crate::monotonic_ns(),
+                src.as_mut().unwrap(),
+                &dir,
+                &mut |frame, dir| ocr_frame(frame, dir),
+                &mut |frame, rect, dir| ocr_crop(frame, rect, dir),
+            );
+            match step {
+                Step::Gap { started } => {
+                    let spent = started.elapsed();
+                    if spent < MIN_GAP {
+                        thread::sleep(MIN_GAP - spent);
+                    }
                 }
-                Ok(None) => {
+                Step::Miss => {
                     eprintln!("[screen-text] capture returned no frame");
                     thread::sleep(Duration::from_millis(400));
-                    continue;
                 }
-                Err(error) => {
+                Step::Source(error) => {
                     eprintln!("[screen-text] {error}");
                     src = None;
                     thread::sleep(Duration::from_millis(400));
-                    continue;
                 }
-            };
-            match ocr_frame(&frame, &dir) {
-                Ok(mut reading) => {
-                    seq += 1;
-                    reading.seq = seq;
-                    reading.engine_frame = engine_frame;
-                    reading.at = Instant::now();
-                    reading.worked = started.elapsed();
-                    let n = reading.text.len();
-                    let ms = reading.worked.as_millis();
-                    let w = reading.width;
-                    let h = reading.height;
-                    if memory.publish(reading) {
-                        eprintln!("[screen-text] {n} words in {ms}ms (engine frame {engine_frame})");
-                        eprintln!("{}", pass_log_line(n, ms, engine_frame, w, h));
-                    }
-                }
-                Err(error) => {
+                Step::Ocr(error) => {
                     eprintln!("[screen-text] {error}");
                     thread::sleep(Duration::from_millis(400));
                 }
-            }
-            let spent = started.elapsed();
-            if spent < MIN_GAP {
-                thread::sleep(MIN_GAP - spent);
             }
         }
     });
@@ -441,5 +894,511 @@ mod tests {
         blank_disc(&mut rgba, 16, 16, 0, 0, 0);
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
         assert_eq!(&rgba[i..i + 4], &[128, 128, 128, 255]);
+    }
+
+    use crate::screen_heat::{CellField, CellFieldSlot, CellSample, SIG_DIRTY};
+    use std::cell::Cell;
+
+    const NS: u64 = 5_000_000_000;
+
+    struct CountSource {
+        width: u32,
+        height: u32,
+        calls: u32,
+    }
+
+    impl FrameSource for CountSource {
+        fn next_frame(&mut self) -> Result<Option<IngressFrame>, String> {
+            self.calls += 1;
+            let n = (self.width as usize) * (self.height as usize) * 4;
+            Ok(Some(IngressFrame { width: self.width, height: self.height, rgba: vec![0; n] }))
+        }
+    }
+
+    fn box_word(text: &str, x: i32, y: i32, w: i32, h: i32) -> Reading {
+        Reading {
+            seq: 0,
+            engine_frame: 0,
+            at: Instant::now(),
+            worked: Duration::ZERO,
+            width: 0,
+            height: 0,
+            text: vec![text.into()],
+            x: vec![x],
+            y: vec![y],
+            w: vec![w],
+            h: vec![h],
+            conf: vec![90.0],
+        }
+    }
+
+    fn heat_grid(
+        cols: u32,
+        rows: u32,
+        screen_w: u32,
+        screen_h: u32,
+        frame: u64,
+        ns: u64,
+        dirty: &[(u32, u32)],
+    ) -> CellField {
+        let n = (cols * rows) as usize;
+        let mut cells = vec![CellSample { luma: 0.4, cb: 6.0, cr: 0.0 }; n];
+        for &(c, r) in dirty {
+            cells[(r * cols + c) as usize].cb = 6.0 + SIG_DIRTY / 12.0;
+        }
+        CellField {
+            engine_frame: frame,
+            sampled_ns: ns,
+            cols,
+            rows,
+            cell_px: 40,
+            screen_w,
+            screen_h,
+            cells,
+        }
+    }
+
+    fn store_pair(slot: &CellFieldSlot, cols: u32, rows: u32, screen_w: u32, screen_h: u32, dirty: &[(u32, u32)]) {
+        slot.store(Some(Arc::new(heat_grid(cols, rows, screen_w, screen_h, 10, NS, &[]))));
+        slot.store(Some(Arc::new(heat_grid(cols, rows, screen_w, screen_h, 10, NS, dirty))));
+    }
+
+    fn glass_memory(frame: u64) -> (Arc<GlassStamp>, TextMemory) {
+        let glass = Arc::new(GlassStamp::new());
+        glass.frame.store(frame, Ordering::Relaxed);
+        let memory = TextMemory::new(Arc::clone(&glass));
+        (glass, memory)
+    }
+
+    fn post(memory: &TextMemory, seq: u64, words: &[(&str, i32, i32, i32, i32)]) {
+        let reading = Reading {
+            seq,
+            engine_frame: 10,
+            at: Instant::now(),
+            worked: Duration::from_millis(10),
+            width: 200,
+            height: 200,
+            text: words.iter().map(|word| word.0.to_string()).collect(),
+            x: words.iter().map(|word| word.1).collect(),
+            y: words.iter().map(|word| word.2).collect(),
+            w: words.iter().map(|word| word.3).collect(),
+            h: words.iter().map(|word| word.4).collect(),
+            conf: vec![80.0; words.len()],
+        };
+        assert!(reading.coherent());
+        assert!(memory.publish(reading));
+    }
+
+    fn fresh_clock(now: Instant) -> SamplerClock {
+        SamplerClock {
+            last_full: Some(now.checked_sub(Duration::from_secs(1)).expect("clock")),
+            captured_at: Some(now.checked_sub(Duration::from_millis(2500)).expect("clock")),
+            ..SamplerClock::default()
+        }
+    }
+
+    fn drive<C>(
+        regions: bool,
+        memory: &TextMemory,
+        fields: &CellFieldSlot,
+        clock: &mut SamplerClock,
+        seq: &mut u64,
+        now: Instant,
+        now_ns: u64,
+        width: u32,
+        height: u32,
+        full: &Cell<u32>,
+        crops: &Cell<u32>,
+        mut crop: C,
+    ) -> u32
+    where
+        C: FnMut(&IngressFrame, crate::screen_heat::PixelRect, &std::path::Path) -> Result<Reading, String>,
+    {
+        let mut source = CountSource { width, height, calls: 0 };
+        let _ = service_pass(
+            regions,
+            memory,
+            fields,
+            clock,
+            seq,
+            now,
+            now_ns,
+            &mut source,
+            std::path::Path::new("/tmp"),
+            &mut |_frame, _dir| {
+                full.set(full.get() + 1);
+                Ok(box_word("page", 1, 2, 3, 4))
+            },
+            &mut |frame, rect, dir| {
+                crops.set(crops.get() + 1);
+                crop(frame, rect, dir)
+            },
+        );
+        source.calls
+    }
+
+    #[test]
+    fn hp3_regions_choice_is_one_only() {
+        assert!(regions_choice(Some("1")));
+        assert!(!regions_choice(None));
+        assert!(!regions_choice(Some("")));
+        assert!(!regions_choice(Some("0")));
+        assert!(!regions_choice(Some("tesseract")));
+    }
+
+    #[test]
+    fn hp3_a_clean_field_holds_without_a_copy() {
+        let now = Instant::now();
+        let (_glass, memory) = glass_memory(10);
+        post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+        let slot = CellFieldSlot::new();
+        store_pair(&slot, 5, 5, 200, 200, &[]);
+        let mut clock = fresh_clock(now);
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+            Ok(box_word("nope", 0, 0, 1, 1))
+        });
+        assert_eq!(frames, 0);
+        assert_eq!(full.get(), 0);
+        assert_eq!(crops.get(), 0);
+        assert_eq!(seq, 4);
+        let got = memory.snapshot(now).unwrap();
+        assert_eq!(got.seq, 4);
+        assert_eq!(got.at, now);
+        assert_eq!(got.worked, Duration::from_millis(2500));
+        assert_eq!(got.text, vec!["kept".to_string()]);
+        assert_eq!(
+            hold_log_line(1, 2500, 10),
+            "[screen-text] hold words=1 pixel_age_ms=2500 engine_frame=10"
+        );
+        let mut last_hold = None;
+        assert!(should_log_hold(&mut last_hold, now));
+        let soon = now.checked_add(Duration::from_millis(100)).expect("clock");
+        assert!(!should_log_hold(&mut last_hold, soon));
+        let later = now.checked_add(Duration::from_secs(1)).expect("clock");
+        assert!(should_log_hold(&mut last_hold, later));
+    }
+
+    #[test]
+    fn hp3_a_disc_over_the_only_change_holds() {
+        let now = Instant::now();
+        let (glass, memory) = glass_memory(10);
+        glass.disc_x.store(80, Ordering::Relaxed);
+        glass.disc_y.store(80, Ordering::Relaxed);
+        glass.disc_side.store(40, Ordering::Relaxed);
+        post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+        let slot = CellFieldSlot::new();
+        store_pair(&slot, 5, 5, 200, 200, &[(2, 2)]);
+        let mut clock = fresh_clock(now);
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+            Ok(box_word("nope", 0, 0, 1, 1))
+        });
+        assert_eq!((frames, full.get(), crops.get(), seq), (0, 0, 0, 4));
+    }
+
+    #[test]
+    fn hp3_regions_replace_words_inside_the_rectangle() {
+        let now = Instant::now();
+        // Field frame 14, glass 16: behind by 2 is still fresh, and the posted
+        // frame is the glass value loaded before the copy, not the field's 14.
+        let (_glass, memory) = glass_memory(16);
+        post(&memory, 4, &[("aye", 80, 80, 20, 20), ("out", 0, 0, 10, 10)]);
+        let slot = CellFieldSlot::new();
+        slot.store(Some(Arc::new(heat_grid(5, 5, 200, 200, 14, NS, &[]))));
+        slot.store(Some(Arc::new(heat_grid(5, 5, 200, 200, 14, NS, &[(2, 2)]))));
+        let mut clock = fresh_clock(now);
+        let stamped = clock.last_full;
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, rect, _| {
+            let mut word = box_word("new", 5, 6, 8, 8);
+            offset_words(&mut word, rect.x, rect.y);
+            Ok(word)
+        });
+        assert_eq!((frames, full.get(), crops.get()), (1, 0, 1));
+        assert_eq!(seq, 5);
+        assert_eq!(clock.last_full, stamped);
+        let got = memory.snapshot(Instant::now()).unwrap();
+        assert_eq!(got.text, vec!["out".to_string(), "new".to_string()]);
+        assert_eq!((got.x[1], got.y[1]), (45, 46));
+        assert!(got.coherent());
+        assert_eq!((got.width, got.height, got.engine_frame, got.seq), (200, 200, 16, 5));
+        let mut local = box_word("new", 5, 6, 8, 8);
+        offset_words(&mut local, 40, 40);
+        assert_eq!((local.x[0], local.y[0]), (45, 46));
+        assert_eq!(regions_log_line(1, 9.0f32 / 25.0, false), "[screen-text] regions n=1 fraction=0.3600 full=0");
+    }
+
+    #[test]
+    fn hp3_a_failed_crop_keeps_those_words() {
+        let now = Instant::now();
+        let (_glass, memory) = glass_memory(10);
+        post(
+            &memory,
+            4,
+            &[("aye", 10, 80, 20, 20), ("bee", 100, 80, 20, 20), ("see", 260, 10, 10, 10)],
+        );
+        let slot = CellFieldSlot::new();
+        store_pair(&slot, 8, 5, 320, 200, &[(0, 2), (3, 2)]);
+        let mut clock = fresh_clock(now);
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 320, 200, &full, &crops, |_, rect, _| {
+            if rect.x == 0 {
+                Ok(box_word("new", rect.x + 4, rect.y + 10, 10, 10))
+            } else {
+                Err("missed the block".into())
+            }
+        });
+        assert_eq!((frames, full.get(), crops.get()), (1, 0, 2));
+        assert_eq!(seq, 5);
+        let got = memory.snapshot(Instant::now()).unwrap();
+        assert_eq!(got.text, vec!["bee".to_string(), "see".to_string(), "new".to_string()]);
+        assert!(got.coherent());
+
+        let (_glass, memory) = glass_memory(10);
+        post(&memory, 4, &[("aye", 80, 80, 20, 20)]);
+        let slot = CellFieldSlot::new();
+        store_pair(&slot, 5, 5, 200, 200, &[(2, 2)]);
+        let mut clock = fresh_clock(now);
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+            Err("missed the block".into())
+        });
+        assert_eq!((frames, full.get(), crops.get(), seq), (1, 0, 1, 4));
+        assert_eq!(memory.snapshot(Instant::now()).unwrap().text, vec!["aye".to_string()]);
+    }
+
+    #[test]
+    fn hp3_full_unknown_stale_size_and_the_clock_read_the_whole_frame() {
+        let now = Instant::now();
+        let full_reads = |setup: &mut dyn FnMut(&TextMemory, &CellFieldSlot, &mut SamplerClock), width, height, now_ns| {
+            let (_glass, memory) = glass_memory(10);
+            post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+            let slot = CellFieldSlot::new();
+            let mut clock = fresh_clock(now);
+            setup(&memory, &slot, &mut clock);
+            let mut seq = 4u64;
+            let full = Cell::new(0);
+            let crops = Cell::new(0);
+            let frames = drive(
+                true,
+                &memory,
+                &slot,
+                &mut clock,
+                &mut seq,
+                now,
+                now_ns,
+                width,
+                height,
+                &full,
+                &crops,
+                |_, _, _| Ok(box_word("crop", 0, 0, 1, 1)),
+            );
+            (frames, full.get(), crops.get())
+        };
+
+        let whole = full_reads(
+            &mut |_, slot, _| store_pair(slot, 5, 5, 100, 100, &[(0, 0)]),
+            100,
+            100,
+            NS,
+        );
+        assert_eq!(whole, (1, 1, 0), "full");
+
+        let unknown = full_reads(&mut |_, slot, _| slot.store(Some(Arc::new(heat_grid(5, 5, 200, 200, 10, NS, &[])))), 200, 200, NS);
+        assert_eq!(unknown, (1, 1, 0), "unknown");
+
+        let empty = full_reads(&mut |_, _, _| {}, 200, 200, NS);
+        assert_eq!(empty, (1, 1, 0), "empty slot");
+
+        let stale_ns = full_reads(&mut |_, slot, _| store_pair(slot, 5, 5, 200, 200, &[]), 200, 200, NS + FIELD_STALE_NS + 1);
+        assert_eq!(stale_ns, (1, 1, 0), "stale ns");
+
+        let fresh_ns = {
+            let (_glass, memory) = glass_memory(10);
+            post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+            let slot = CellFieldSlot::new();
+            store_pair(&slot, 5, 5, 200, 200, &[]);
+            let mut clock = fresh_clock(now);
+            let mut seq = 4u64;
+            let full = Cell::new(0);
+            let crops = Cell::new(0);
+            let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS + FIELD_STALE_NS, 200, 200, &full, &crops, |_, _, _| {
+                Ok(box_word("crop", 0, 0, 1, 1))
+            });
+            (frames, full.get(), crops.get(), seq)
+        };
+        assert_eq!(fresh_ns, (0, 0, 0, 4), "500 ms is still fresh");
+
+        let behind = full_reads(
+            &mut |memory, slot, _| {
+                memory.glass().frame.store(13, Ordering::Relaxed);
+                store_pair(slot, 5, 5, 200, 200, &[]);
+            },
+            200,
+            200,
+            NS,
+        );
+        assert_eq!(behind, (1, 1, 0), "engine frame behind by 3");
+
+        let caught_up = {
+            let (_glass, memory) = glass_memory(12);
+            post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+            let slot = CellFieldSlot::new();
+            store_pair(&slot, 5, 5, 200, 200, &[]);
+            let mut clock = fresh_clock(now);
+            let mut seq = 4u64;
+            let full = Cell::new(0);
+            let crops = Cell::new(0);
+            let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+                Ok(box_word("crop", 0, 0, 1, 1))
+            });
+            (frames, full.get(), seq)
+        };
+        assert_eq!(caught_up, (0, 0, 4), "engine frame behind by 2 still holds");
+
+        let mismatch = {
+            let (_glass, memory) = glass_memory(10);
+            post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+            let slot = CellFieldSlot::new();
+            store_pair(&slot, 5, 5, 200, 200, &[(2, 2)]);
+            let mut clock = fresh_clock(now);
+            let mut seq = 4u64;
+            let full = Cell::new(0);
+            let crops = Cell::new(0);
+            let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 199, 200, &full, &crops, |_, _, _| {
+                Ok(box_word("crop", 0, 0, 1, 1))
+            });
+            assert!(clock.size_noted);
+            let frames_fit = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+                Ok(box_word("crop", 0, 0, 1, 1))
+            });
+            assert!(!clock.size_noted);
+            (frames, full.get(), crops.get(), frames_fit)
+        };
+        assert_eq!(mismatch, (1, 1, 1, 1), "size mismatch then a fit");
+
+        let no_reading = {
+            let (_glass, memory) = glass_memory(10);
+            let slot = CellFieldSlot::new();
+            store_pair(&slot, 5, 5, 200, 200, &[]);
+            let mut clock = fresh_clock(now);
+            let mut seq = 0u64;
+            let full = Cell::new(0);
+            let crops = Cell::new(0);
+            let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+                Ok(box_word("crop", 0, 0, 1, 1))
+            });
+            (frames, full.get(), crops.get())
+        };
+        assert_eq!(no_reading, (1, 1, 0), "no posted reading");
+
+        let aged = full_reads(
+            &mut |_, slot, clock| {
+                store_pair(slot, 5, 5, 200, 200, &[]);
+                clock.last_full = Some(now.checked_sub(Duration::from_secs(30)).expect("clock"));
+            },
+            200,
+            200,
+            NS,
+        );
+        assert_eq!(aged, (1, 1, 0), "30 s clock");
+
+        let not_yet = {
+            let (_glass, memory) = glass_memory(10);
+            post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+            let slot = CellFieldSlot::new();
+            store_pair(&slot, 5, 5, 200, 200, &[]);
+            let mut clock = fresh_clock(now);
+            clock.last_full = Some(now.checked_sub(Duration::from_secs(30) - Duration::from_millis(1)).expect("clock"));
+            let mut seq = 4u64;
+            let full = Cell::new(0);
+            let crops = Cell::new(0);
+            let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+                Ok(box_word("crop", 0, 0, 1, 1))
+            });
+            (frames, full.get(), seq)
+        };
+        assert_eq!(not_yet, (0, 0, 4), "just under 30 s holds");
+
+        let mut noted = false;
+        assert_eq!(
+            take_size_note(&mut noted, 1920, 1080).as_deref(),
+            Some("[screen-text] field size 1920x1080; reading the whole frame")
+        );
+        assert!(take_size_note(&mut noted, 1920, 1080).is_none());
+    }
+
+    #[test]
+    fn hp3_a_crop_does_not_reset_the_full_read_clock() {
+        let now = Instant::now();
+        let (_glass, memory) = glass_memory(10);
+        post(&memory, 4, &[("aye", 80, 80, 20, 20), ("out", 0, 0, 10, 10)]);
+        let slot = CellFieldSlot::new();
+        store_pair(&slot, 5, 5, 200, 200, &[(2, 2)]);
+        let mut clock = fresh_clock(now);
+        let started = now.checked_sub(Duration::from_secs(29)).expect("clock");
+        clock.last_full = Some(started);
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let _ = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+            Ok(box_word("new", 50, 50, 8, 8))
+        });
+        assert_eq!(full.get(), 0);
+        assert_eq!(clock.last_full, Some(started));
+        store_pair(&slot, 5, 5, 200, 200, &[]);
+        let later = now.checked_add(Duration::from_secs(2)).expect("clock");
+        let _ = drive(true, &memory, &slot, &mut clock, &mut seq, later, NS, 200, 200, &full, &crops, |_, _, _| {
+            Ok(box_word("new", 50, 50, 8, 8))
+        });
+        assert_eq!(full.get(), 1, "31 s after the full read, the crop did not move the clock");
+    }
+
+    #[test]
+    fn hp3_the_switch_off_reads_the_whole_frame() {
+        let now = Instant::now();
+        let (_glass, memory) = glass_memory(10);
+        post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+        let slot = CellFieldSlot::new();
+        store_pair(&slot, 5, 5, 200, 200, &[]);
+        let mut clock = fresh_clock(now);
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let frames = drive(false, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+            Ok(box_word("crop", 0, 0, 1, 1))
+        });
+        assert_eq!((frames, full.get(), crops.get()), (1, 1, 0));
+        assert_eq!(memory.snapshot(Instant::now()).unwrap().text, vec!["page".to_string()]);
+    }
+
+    #[test]
+    fn hp3_page_slice_keeps_one_psm3_command() {
+        let src = include_str!("screen_text.rs");
+        let ocr_at = src.find("fn ocr_frame").unwrap();
+        let spawn_at = src.find("pub fn spawn").unwrap();
+        let crop_at = src.find("fn ocr_crop").unwrap();
+        assert!(crop_at < ocr_at);
+        let ocr = &src[ocr_at..spawn_at];
+        assert_eq!(ocr.matches("Command::new(\"tesseract\")").count(), 1);
+        assert!(ocr.contains("[\"--psm\", \"3\", \"tsv\"]"));
+        assert!(!ocr.contains("--dpi"));
+        assert!(!ocr.contains("\"6\""));
+        let crop = &src[crop_at..ocr_at];
+        assert!(crop.contains("[\"--psm\", \"6\", \"tsv\"]"));
+        assert!(crop.contains("offset_words"));
+        assert!(src.contains("const MIN_GAP: Duration = Duration::from_millis(100)"));
+        assert!(src.contains("pub const MAX_AGE: Duration = Duration::from_secs(8)"));
     }
 }

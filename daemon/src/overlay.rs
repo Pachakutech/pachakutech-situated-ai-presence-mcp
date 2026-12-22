@@ -1840,6 +1840,10 @@ impl OverlayGpu {
         self.heat.note_frame_advanced();
     }
 
+    pub fn heat_field_slot(&self) -> std::sync::Arc<crate::screen_heat::CellFieldSlot> {
+        self.heat.field_slot()
+    }
+
     pub fn enqueue_patch(&mut self, job: crate::avatar::appearance::PatchJob) {
         self.patches.enqueue(job);
     }
@@ -3350,7 +3354,7 @@ pub fn run(
     let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<CaptureMsg>(1);
 
     let use_dmabuf = vk.supports_zero_copy_capture();
-    crate::screen_text::spawn(text_memory.clone(), capture_enabled.clone());
+    crate::screen_text::spawn(text_memory.clone(), capture_enabled.clone(), gpu.heat_field_slot());
     if let Some(ends) = map_ends {
         crate::map_worker::spawn(ends);
     }
