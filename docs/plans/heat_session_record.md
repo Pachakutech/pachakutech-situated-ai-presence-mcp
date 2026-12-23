@@ -2,7 +2,7 @@
 
 The measured results of the heat tickets. Each section is appended after a session on this machine, from the script named in that section, with the date, the commit the daemon was built from, and how long each stretch ran.
 
-HP0.4 and HP4.5 have been run. The other sections have not.
+HP0.4, HP3.7, and HP4.5 have been run. The other sections have not.
 
 The raw daemon log stays out of the repo. A full log can carry whatever else the process printed during the stretch. The committed record is the script's block and the verdict, not the log. Screen words are not copied into this file.
 
@@ -97,11 +97,119 @@ Reading median `sig25` is 0.0000 and median `sig_any` is 0.0000. Both are under 
 
 ## HP3.7 — regional OCR, on and off
 
-Not run.
+Run on 2026-12-23. Daemon commit `2d8fbeb`. The staged release binary is the one from 2026-12-21 19:15 and matches `daemon/target/release/presence-daemon`. `PRESENCE_PICTURES` was unset. The control reading stretch left `PRESENCE_SCREEN_REGIONS` unset. The other five stretches set it to `1`. The raw logs stayed in `/tmp` and are not in this repo. Word recall against a full-frame pass on the same pixels was not counted.
 
-Same stretches as HP0.4, with `PRESENCE_SCREEN_REGIONS=1`, plus a control stretch with the switch off in the same run. The side-by-side block is OCR ms median and p95, passes per minute, fraction of passes with `full=1`, and median `sig25`. Word recall against a full-frame pass on the same pixels is written here when it has been counted.
+Duration is the span of `[heat]` `frame` values divided by 10. `[present]` writes one line a second. Those counts are 83, 75, 88, 85, 97, and 64, in the order below.
 
-This section decides whether the switch becomes the default. Until it exists, the targets (0.98 recall, 3× less Tesseract time on a quiet session) stay targets.
+`scripts/heat_baseline.py` produced the blocks. It does not read `[screen-text] regions` or `[screen-text] hold`. Passes per minute are the pass count divided by that duration. `full=1` is counted on the regions lines. The control has no regions line. On that path every pass reads the whole frame.
+
+A regions line `n=0 fraction=1.0000 full=1` is the sampler's whole-frame line for a due full read, a missing field, or a stale field. A whole-frame line with another fraction means the field was read and the map was full or unknown. `full=0` is a crop.
+
+### Control reading, switch unset — 112.7 s
+
+```
+heat n=347
+sig_any median=0.0000 p95=0.0000
+sig25 median=0.0000 p95=0.0000
+sig100 median=0.0000 p95=0.0000
+motion25 median=0.0000 p95=0.0000
+ocr n=29 median_ms=2899 p95_ms=2963
+present n=83 p50_ms=0.3 p99_ms=0.8
+```
+
+29 passes, 15.4 per minute. Holds 0. Regions lines 0.
+
+### Reading, switch on — 101.8 s
+
+```
+heat n=317
+sig_any median=0.0000 p95=0.0000
+sig25 median=0.0000 p95=0.0000
+sig100 median=0.0000 p95=0.0000
+motion25 median=0.0000 p95=0.0000
+ocr n=23 median_ms=3366 p95_ms=3376
+present n=75 p50_ms=0.3 p99_ms=0.8
+```
+
+23 passes, 13.6 per minute. Holds 5. Regions lines 23, all `n=0 fraction=1.0000 full=1`. Fraction `full=1` is 23/23.
+
+### Coding, switch on — 119.0 s
+
+```
+heat n=334
+sig_any median=0.0015 p95=0.2515
+sig25 median=0.0000 p95=0.0386
+sig100 median=0.0000 p95=0.0000
+motion25 median=0.0000 p95=0.0008
+ocr n=43 median_ms=1987 p95_ms=2912
+present n=88 p50_ms=0.4 p99_ms=1.0
+```
+
+43 passes, 21.7 per minute. Holds 4. Regions lines 43. Forty-one are `n=0 fraction=1.0000 full=1`. The other two are whole-frame reads with a measured fraction, `n=0 fraction=0.0741 full=1` and `n=0 fraction=0.2508 full=1`. Fraction `full=1` is 43/43.
+
+### Browsing, switch on — 130.9 s
+
+```
+heat n=383
+sig_any median=0.0000 p95=0.0000
+sig25 median=0.0000 p95=0.0000
+sig100 median=0.0000 p95=0.0000
+motion25 median=0.0000 p95=0.0000
+ocr n=65 median_ms=1436 p95_ms=1494
+present n=97 p50_ms=0.3 p99_ms=0.7
+```
+
+65 passes, 29.8 per minute. Holds 17. Regions lines 65, all `n=0 fraction=1.0000 full=1`. Fraction `full=1` is 65/65.
+
+### Scroll, switch on — 118.6 s
+
+```
+heat n=301
+sig_any median=0.0046 p95=0.3573
+sig25 median=0.0000 p95=0.1397
+sig100 median=0.0000 p95=0.0085
+motion25 median=0.0000 p95=0.0694
+ocr n=47 median_ms=1755 p95_ms=2770
+present n=85 p50_ms=0.4 p99_ms=1.1
+```
+
+47 passes, 23.8 per minute. Holds 12. Regions lines 47. Forty-four are `n=0 fraction=1.0000 full=1`. One is `n=0 fraction=0.3519 full=1`. Two cropped:
+
+```
+[screen-text] regions n=5 fraction=0.3233 full=0
+[screen-text] regions n=1 fraction=0.0193 full=0
+```
+
+Fraction `full=1` is 45/47. The file is `/tmp/heat-37-scrolling.log`.
+
+### Video, switch on — 85.3 s
+
+```
+heat n=262
+sig_any median=0.9730 p95=0.9807
+sig25 median=0.1505 p95=0.2207
+sig100 median=0.0100 p95=0.0278
+motion25 median=0.0340 p95=0.1096
+ocr n=137 median_ms=448 p95_ms=545
+present n=64 p50_ms=0.4 p99_ms=0.9
+```
+
+137 passes, 96.4 per minute. Holds 1. Regions lines 137, all `full=1`. Eighty-four are `n=0 fraction=1.0000 full=1`. The other 53 are whole-frame reads with a measured fraction, from 0.1103 to 0.6620, and `n=0`. Fraction `full=1` is 137/137.
+
+### Side by side
+
+Reading is the pair. The control is the unset switch. The other row is the same kind of stretch with the switch on.
+
+| | OCR median ms | OCR p95 ms | Passes per minute | full=1 | sig25 median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Control, unset | 2899 | 2963 | 15.4 | every pass | 0.0000 |
+| Switch on | 3366 | 3376 | 13.6 | 23/23 | 0.0000 |
+
+### Verdict
+
+The quiet reading stretch did not get cheaper. Median OCR time went from 2899 ms to 3366 ms, and passes per minute went from 15.4 to 13.6. Five holds skipped a pass. None of the 23 published reading passes cropped. Across all five switch-on stretches, two passes cropped, both during the scroll. Word recall was not counted, so the 0.98 target is untouched. Three times less Tesseract time was not met.
+
+The switch stays off. This record does not make `PRESENCE_SCREEN_REGIONS` the default. Present p50 stayed 0.3–0.4 ms and p99 stayed 0.7–1.1 ms.
 
 ## HP4.5 — still pictures
 
