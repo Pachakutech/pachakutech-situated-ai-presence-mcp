@@ -62,7 +62,7 @@ The daemon's 30 s full read is a different line. It already prints `reason=due_3
 ## Still open
 
 - P5, the full-frame detector. Specified in `09786fd`. Not started. The picture-seed code is still in the tree.
-- P7, a pre-read hold when every dirty signature matches a different dirty cell within two cells. Specified in `heat_shared_impl.md`. Not started. Digits that change in place are outside that ticket.
+- P7 code has landed. HP7.7, the short-move session, is not run. Digits that change in place stay outside that ticket.
 - HP5.5. Present time with `PRESENCE_VISION` off and with a test double. Not run.
 - VB1. A real locate log counted by `scripts/verify_book.py`. Not run.
 - Word recall of 0.98, positions within 2 px, against a separate full-page read of the same pixels. Not counted.

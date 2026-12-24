@@ -910,6 +910,8 @@ pub(crate) enum DirtyMap {
 
 /// `structure` at or above this is a dirty cell. Same cut as `sig25`.
 pub(crate) const SIG_DIRTY: f32 = 0.25;
+/// A dirty signature is a local move when its match is at most this many cells away.
+pub(crate) const MOVE_RADIUS: u32 = 2;
 /// Dilated cells at or above this share of the measured cells are `Full`.
 const FULL_FRACTION: f32 = 0.40;
 /// More rectangles than this are `Full`.
@@ -1053,6 +1055,108 @@ pub(crate) fn region_read(prev: Option<&CellField>, curr: &CellField, discs: &[(
         return RegionRead { map: DirtyMap::Full, fraction };
     }
     RegionRead { map: DirtyMap::Regions(rects), fraction }
+}
+
+/// A dirty cell is explained when its signature matches a different dirty cell's previous signature within `MOVE_RADIUS`.
+pub(crate) fn reordered_field(prev: &CellField, curr: &CellField, discs: &[((i32, i32), i32)]) -> bool {
+    let cols = curr.cols;
+    let rows = curr.rows;
+    let n = (cols as usize).saturating_mul(rows as usize);
+    if cols == 0
+        || rows == 0
+        || curr.cells.len() != n
+        || prev.cols != cols
+        || prev.rows != rows
+        || prev.cells.len() != n
+    {
+        return false;
+    }
+    let px = curr.cell_px.max(1) as f32;
+    let mut seeds = Vec::new();
+    for row in 0..rows {
+        for col in 0..cols {
+            let i = (row * cols + col) as usize;
+            let Some(structure) = cell_structure(&prev.cells[i], &curr.cells[i]) else {
+                continue;
+            };
+            if structure < SIG_DIRTY {
+                continue;
+            }
+            let cx = (col as f32 + 0.5) * px;
+            let cy = (row as f32 + 0.5) * px;
+            if discs.iter().any(|&(origin, side)| disc_covers(cx, cy, origin, side)) {
+                continue;
+            }
+            seeds.push(i);
+        }
+    }
+    if seeds.is_empty() {
+        return false;
+    }
+    let mut slot_of = vec![None; n];
+    for (slot, &cell) in seeds.iter().enumerate() {
+        slot_of[cell] = Some(slot);
+    }
+    let mut adj = vec![Vec::new(); seeds.len()];
+    for (slot, &i) in seeds.iter().enumerate() {
+        let col = (i as u32) % cols;
+        let row = (i as u32) / cols;
+        let r0 = row.saturating_sub(MOVE_RADIUS);
+        let r1 = (row + MOVE_RADIUS).min(rows - 1);
+        let c0 = col.saturating_sub(MOVE_RADIUS);
+        let c1 = (col + MOVE_RADIUS).min(cols - 1);
+        for rr in r0..=r1 {
+            for cc in c0..=c1 {
+                let j = (rr * cols + cc) as usize;
+                if j == i {
+                    continue;
+                }
+                let Some(donor) = slot_of[j] else {
+                    continue;
+                };
+                let previous = &prev.cells[j];
+                if previous.luma < 0.0 || previous.cb <= 5.0 {
+                    continue;
+                }
+                if (curr.cells[i].cb - previous.cb).abs() * 12.0 < SIG_DIRTY {
+                    adj[slot].push(donor);
+                }
+            }
+        }
+    }
+    assignment_covers(&adj)
+}
+
+/// True when every claimant has its own donor. One donor does not explain two cells.
+fn assignment_covers(adj: &[Vec<usize>]) -> bool {
+    let n = adj.len();
+    if n == 0 {
+        return false;
+    }
+    let mut pair = vec![usize::MAX; n];
+    let mut seen = vec![0u32; n];
+    let mut stamp = 0u32;
+    for claimant in 0..n {
+        stamp += 1;
+        if !assign_donor(claimant, adj, &mut pair, &mut seen, stamp) {
+            return false;
+        }
+    }
+    true
+}
+
+fn assign_donor(claimant: usize, adj: &[Vec<usize>], pair: &mut [usize], seen: &mut [u32], stamp: u32) -> bool {
+    for &donor in &adj[claimant] {
+        if seen[donor] == stamp {
+            continue;
+        }
+        seen[donor] = stamp;
+        if pair[donor] == usize::MAX || assign_donor(pair[donor], adj, pair, seen, stamp) {
+            pair[donor] = claimant;
+            return true;
+        }
+    }
+    false
 }
 
 fn cell_structure(before: &CellSample, cell: &CellSample) -> Option<f32> {
@@ -2300,6 +2404,97 @@ mod tests {
         assert!(mem.load().is_none());
         let next = mem.observe(grid_of(4, 1, 4, 40, cell(0.4, 6.0, 0.0)));
         assert!(next.baseline);
+    }
+
+    fn swap_row(cols: u32, a: u32, b: u32) -> (CellField, CellField) {
+        let n = cols as usize;
+        let mut prev = vec![cell(0.4, 6.0, 0.0); n];
+        let mut curr = vec![cell(0.4, 6.0, 0.0); n];
+        prev[b as usize].cb = 8.0;
+        curr[a as usize].cb = 8.0;
+        let field = |cells: Vec<CellSample>, frame: u64| CellField {
+            engine_frame: frame,
+            sampled_ns: frame,
+            cols,
+            rows: 1,
+            cell_px: 40,
+            screen_w: cols * 40,
+            screen_h: 40,
+            cells,
+        };
+        (field(prev, 1), field(curr, 2))
+    }
+
+    #[test]
+    fn hp7_a_neighbor_swap_is_reordered() {
+        assert_eq!(MOVE_RADIUS, 2);
+        let (prev, curr) = swap_row(4, 0, 1);
+        assert!(reordered_field(&prev, &curr, &[]));
+    }
+
+    #[test]
+    fn hp7_radius_two_matches_and_three_does_not() {
+        let (prev, curr) = swap_row(6, 0, 2);
+        assert!(reordered_field(&prev, &curr, &[]));
+        let (prev, curr) = swap_row(6, 0, 3);
+        assert!(!reordered_field(&prev, &curr, &[]));
+    }
+
+    #[test]
+    fn hp7_one_donor_cannot_explain_two_claimants() {
+        let mut prev = vec![cell(0.4, 6.0, 0.0); 5];
+        let mut curr = prev.clone();
+        prev[0].cb = 6.0;
+        prev[1].cb = 8.0;
+        prev[2].cb = 7.0;
+        curr[0].cb = 8.0;
+        curr[1].cb = 9.0;
+        curr[2].cb = 8.0;
+        let field = |cells: Vec<CellSample>| CellField {
+            engine_frame: 1,
+            sampled_ns: 1,
+            cols: 5,
+            rows: 1,
+            cell_px: 40,
+            screen_w: 200,
+            screen_h: 40,
+            cells,
+        };
+        assert!(!reordered_field(&field(prev), &field(curr), &[]));
+    }
+
+    #[test]
+    fn hp7_an_in_place_step_is_not_a_move() {
+        let step = SIG_DIRTY / 12.0;
+        let (prev, curr) = dirty_at(4, 1, 160, 40, &[(1, 0)]);
+        assert!(!reordered_field(&prev, &curr, &[]));
+
+        let mut prev = vec![cell(0.4, 6.0, 0.0); 2];
+        let mut curr = prev.clone();
+        prev[0].cb = 6.0;
+        prev[1].cb = 6.0;
+        curr[0].cb = 6.0 + step;
+        curr[1].cb = 6.0 + step;
+        let structure = cell_structure(&prev[0], &curr[0]).expect("measured");
+        assert!(structure >= SIG_DIRTY, "the P2 step is dirty, structure {structure}");
+        assert!(
+            (curr[0].cb - prev[1].cb).abs() * 12.0 >= SIG_DIRTY,
+            "the same step is not a signature match"
+        );
+        let field = |cells: Vec<CellSample>| CellField {
+            engine_frame: 1,
+            sampled_ns: 1,
+            cols: 2,
+            rows: 1,
+            cell_px: 40,
+            screen_w: 80,
+            screen_h: 40,
+            cells,
+        };
+        assert!(!reordered_field(&field(prev), &field(curr), &[]));
+
+        let (prev, curr) = swap_row(2, 0, 1);
+        assert!(!reordered_field(&prev, &curr, &[((0, 0), 80)]), "a disc center is not a claimant or a donor");
     }
 }
 

@@ -7,12 +7,13 @@
 //! complete message, and a message older than [`MAX_AGE`] is not offered.
 //!
 //! `PRESENCE_SCREEN_REGIONS=1` consults the published heat field. A clean
-//! field keeps the posted reading and does not run Tesseract. Any other
+//! field keeps the posted reading and does not run Tesseract. A dirty field
+//! whose signatures only moved within two cells holds the same way. Any other
 //! value, including unset, reads the whole frame.
 
 use crate::actors::ingress::screen_wlr::WlrScreenSource;
 use crate::actors::ingress::{FrameSource, IngressFrame};
-use crate::screen_heat::{region_read, CellField, CellFieldSlot, DirtyMap, PixelRect};
+use crate::screen_heat::{region_read, reordered_field, CellField, CellFieldSlot, DirtyMap, PixelRect};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Command;
@@ -278,6 +279,8 @@ struct SamplerClock {
 
 enum Plan {
     Hold { age_ms: i64, frame_gap: i64 },
+    /// Every dirty signature matched a different dirty cell within two cells.
+    Reorder { fraction: f32, age_ms: i64, frame_gap: i64 },
     Whole { n: usize, fraction: f32, reason: &'static str, age_ms: i64, frame_gap: i64 },
     Crop { rects: Vec<PixelRect>, fraction: f32, screen_w: u32, screen_h: u32, age_ms: i64, frame_gap: i64 },
 }
@@ -345,6 +348,14 @@ fn plan_regions(
     }
     let read = region_read(prev.as_deref(), &curr, discs);
     let fraction = read.fraction.unwrap_or(1.0);
+    let moved = if let Some(prev) = prev.as_deref() {
+        matches!(read.map, DirtyMap::Regions(_) | DirtyMap::Full) && reordered_field(prev, &curr, discs)
+    } else {
+        false
+    };
+    if moved {
+        return Plan::Reorder { fraction, age_ms, frame_gap };
+    }
     match read.map {
         DirtyMap::Clean => Plan::Hold { age_ms, frame_gap },
         DirtyMap::Regions(rects) => Plan::Crop {
@@ -654,6 +665,38 @@ where
     }
 }
 
+/// Keep the posted book. `reorder_fraction` is the dilated share of a move;
+/// a clean hold passes none. A missing capture still reads the whole frame.
+fn hold_posted<F>(
+    memory: &TextMemory,
+    clock: &mut SamplerClock,
+    seq: &mut u64,
+    now: Instant,
+    source: &mut dyn FrameSource,
+    dir: &std::path::Path,
+    age_ms: i64,
+    frame_gap: i64,
+    reorder_fraction: Option<f32>,
+    ocr_full: &mut F,
+) -> Step
+where
+    F: FnMut(&IngressFrame, &std::path::Path) -> Result<Reading, String>,
+{
+    let Some(captured_at) = clock.captured_at else {
+        let line = Some(regions_log_line(0, 1.0, true, "no_capture", age_ms, frame_gap));
+        return read_frame(memory, clock, seq, now, source, dir, line, ocr_full);
+    };
+    if let Some(held) = memory.hold(now, captured_at) {
+        if should_log_hold(&mut clock.last_hold_log, now) {
+            if let Some(fraction) = reorder_fraction {
+                eprintln!("{}", regions_log_line(0, fraction, false, "reordered", age_ms, frame_gap));
+            }
+            eprintln!("{}", hold_log_line(held.words, held.pixel_age_ms, held.engine_frame));
+        }
+    }
+    Step::Gap { started: now }
+}
+
 fn service_pass<F, C>(
     regions: bool,
     memory: &TextMemory,
@@ -685,16 +728,10 @@ where
     let plan = plan_regions(posted, clock.last_full, now, now_ns, glass_frame, pair, &glass_discs(memory));
     match plan {
         Plan::Hold { age_ms, frame_gap } => {
-            let Some(captured_at) = clock.captured_at else {
-                let line = Some(regions_log_line(0, 1.0, true, "no_capture", age_ms, frame_gap));
-                return read_frame(memory, clock, seq, now, source, dir, line, ocr_full);
-            };
-            if let Some(held) = memory.hold(now, captured_at) {
-                if should_log_hold(&mut clock.last_hold_log, now) {
-                    eprintln!("{}", hold_log_line(held.words, held.pixel_age_ms, held.engine_frame));
-                }
-            }
-            Step::Gap { started: now }
+            hold_posted(memory, clock, seq, now, source, dir, age_ms, frame_gap, None, ocr_full)
+        }
+        Plan::Reorder { fraction, age_ms, frame_gap } => {
+            hold_posted(memory, clock, seq, now, source, dir, age_ms, frame_gap, Some(fraction), ocr_full)
         }
         Plan::Whole { n, fraction, reason, age_ms, frame_gap } => {
             let line = Some(regions_log_line(n, fraction, true, reason, age_ms, frame_gap));
@@ -1507,6 +1544,7 @@ mod tests {
         match plan {
             Plan::Whole { reason, age_ms, frame_gap, n, fraction } => (reason, age_ms, frame_gap, n, fraction),
         Plan::Hold { .. } => panic!("expected a whole frame, got a hold"),
+        Plan::Reorder { .. } => panic!("expected a whole frame, got a reorder"),
         Plan::Crop { .. } => panic!("expected a whole frame, got a crop"),
         }
     }
@@ -1575,5 +1613,196 @@ mod tests {
             plan_regions(true, posted, now, NS, 12, Some((Some(first_curr), second_curr)), &[]),
             Plan::Hold { age_ms: 0, frame_gap: 0 }
         ));
+    }
+
+    fn blank_field(cols: u32, rows: u32, screen_w: u32, screen_h: u32, frame: u64) -> CellField {
+        let n = (cols * rows) as usize;
+        CellField {
+            engine_frame: frame,
+            sampled_ns: NS,
+            cols,
+            rows,
+            cell_px: 40,
+            screen_w,
+            screen_h,
+            cells: vec![CellSample { luma: 0.4, cb: 6.0, cr: 0.0 }; n],
+        }
+    }
+
+    /// Swap the crossing signatures at two cells. Every other cell stays put.
+    fn swapped(cols: u32, rows: u32, screen_w: u32, screen_h: u32, a: (u32, u32), b: (u32, u32)) -> (CellField, CellField) {
+        let mut prev = blank_field(cols, rows, screen_w, screen_h, 10);
+        let mut curr = blank_field(cols, rows, screen_w, screen_h, 10);
+        let ia = (a.1 * cols + a.0) as usize;
+        let ib = (b.1 * cols + b.0) as usize;
+        prev.cells[ib].cb = 8.0;
+        curr.cells[ia].cb = 8.0;
+        curr.cells[ib].cb = 6.0;
+        (prev, curr)
+    }
+
+    #[test]
+    fn hp7_due_stale_and_an_unusable_pair_still_read() {
+        let now = Instant::now();
+        let posted = Some(now);
+        let (prev, curr) = swapped(5, 5, 200, 200, (1, 1), (2, 1));
+        let pair = Some((Some(Arc::new(prev)), Arc::new(curr)));
+        let read = region_read(pair.as_ref().unwrap().0.as_deref(), &pair.as_ref().unwrap().1, &[]);
+        assert!(matches!(read.map, DirtyMap::Full));
+        let dilated = read.fraction.expect("dilated fraction");
+
+        let earlier = now.checked_sub(FULL_READ_AFTER).expect("clock");
+        assert_eq!(
+            whole(plan_regions(true, Some(earlier), now, NS, 10, pair.clone(), &[])),
+            ("due_30s", 0, 0, 0, 1.0)
+        );
+
+        assert_eq!(
+            whole(plan_regions(true, posted, now, NS + FIELD_STALE_NS + 1_000_000, 10, pair.clone(), &[])).0,
+            "stale_age"
+        );
+        assert_eq!(
+            whole(plan_regions(true, posted, now, NS, 10, None, &[])),
+            ("no_field_found", -1, -1, 0, 1.0)
+        );
+        assert_eq!(
+            whole(plan_regions(true, posted, now, NS, 10, Some((None, Arc::clone(&pair.as_ref().unwrap().1))), &[])),
+            ("field_not_paired", 0, 0, 0, 1.0)
+        );
+
+        let mut wider = blank_field(6, 5, 240, 200, 10);
+        wider.cells[0].cb = 8.0;
+        assert_eq!(
+            whole(plan_regions(
+                true,
+                posted,
+                now,
+                NS,
+                10,
+                Some((Some(Arc::new(blank_field(5, 5, 200, 200, 10))), Arc::new(wider))),
+                &[],
+            )),
+            ("shape", 0, 0, 0, 1.0)
+        );
+
+        let mut dark_prev = blank_field(5, 5, 200, 200, 10);
+        let mut dark_curr = blank_field(5, 5, 200, 200, 10);
+        for cell in dark_prev.cells.iter_mut().chain(dark_curr.cells.iter_mut()) {
+            cell.luma = -1.0;
+        }
+        dark_prev.cells[6].cb = 8.0;
+        dark_curr.cells[7].cb = 8.0;
+        assert_eq!(
+            whole(plan_regions(
+                true,
+                posted,
+                now,
+                NS,
+                10,
+                Some((Some(Arc::new(dark_prev)), Arc::new(dark_curr))),
+                &[],
+            )),
+            ("unmeasured", 0, 0, 0, 1.0)
+        );
+
+        let quiet = Arc::new(blank_field(5, 5, 200, 200, 10));
+        let quiet_next = Arc::new(blank_field(5, 5, 200, 200, 11));
+        assert!(matches!(
+            plan_regions(true, posted, now, NS, 11, Some((Some(quiet), quiet_next)), &[]),
+            Plan::Hold { .. }
+        ));
+
+        match plan_regions(true, posted, now, NS, 10, pair, &[]) {
+            Plan::Reorder { fraction, age_ms, frame_gap } => {
+                assert_eq!((age_ms, frame_gap), (0, 0));
+                assert!((fraction - dilated).abs() < 1e-6, "fraction {fraction} dilated {dilated}");
+            }
+            Plan::Hold { .. } => panic!("a full swap is a reorder, got a hold"),
+            Plan::Whole { .. } => panic!("a full swap is a reorder, got a whole frame"),
+            Plan::Crop { .. } => panic!("a full swap is a reorder, got a crop"),
+        }
+
+        let (prev, mut curr) = swapped(10, 10, 400, 400, (1, 1), (2, 1));
+        curr.cells[(8 * 10 + 8) as usize].cb = 6.0 + SIG_DIRTY / 12.0;
+        let read = region_read(Some(&prev), &curr, &[]);
+        let DirtyMap::Regions(rects) = read.map.clone() else {
+            panic!("one unexplained cell stays regions, got {:?}", read.map);
+        };
+        match plan_regions(true, posted, now, NS, 10, Some((Some(Arc::new(prev)), Arc::new(curr))), &[]) {
+            Plan::Crop { rects: got, fraction, .. } => {
+                assert_eq!(got, rects);
+                assert_eq!(fraction, read.fraction.expect("fraction"));
+            }
+            Plan::Hold { .. } => panic!("an unexplained cell stays a crop, got a hold"),
+            Plan::Reorder { .. } => panic!("an unexplained cell stays a crop, got a reorder"),
+            Plan::Whole { .. } => panic!("an unexplained cell stays a crop, got a whole frame"),
+        }
+    }
+
+    #[test]
+    fn hp7_a_reorder_holds_without_a_copy() {
+        let now = Instant::now();
+        let (_glass, memory) = glass_memory(10);
+        post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+        let (prev, curr) = swapped(5, 5, 200, 200, (1, 1), (2, 1));
+        let read = region_read(Some(&prev), &curr, &[]);
+        let fraction = read.fraction.expect("fraction");
+        let slot = CellFieldSlot::new();
+        slot.store(Some(Arc::new(prev)));
+        slot.store(Some(Arc::new(curr)));
+        let mut clock = fresh_clock(now);
+        let stamped = clock.last_full;
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let frames = drive(true, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+            Ok(box_word("nope", 0, 0, 1, 1))
+        });
+        assert_eq!((frames, full.get(), crops.get(), seq), (0, 0, 0, 4));
+        assert_eq!(clock.last_full, stamped);
+        assert_eq!(clock.last_hold_log, Some(now));
+        let got = memory.snapshot(now).unwrap();
+        assert_eq!(got.seq, 4);
+        assert_eq!(got.text, vec!["kept".to_string()]);
+        assert_eq!(got.worked, Duration::from_millis(2500));
+        let line = regions_log_line(0, fraction, false, "reordered", 0, 0);
+        assert!(line.contains("reason=reordered"), "{line}");
+        assert!(line.contains("n=0"), "{line}");
+        assert!(line.contains("full=0"), "{line}");
+        assert_eq!(
+            line,
+            format!("[screen-text] regions n=0 fraction={fraction:.4} full=0 reason=reordered age_ms=0 frame_gap=0")
+        );
+        let soon = now.checked_add(Duration::from_millis(100)).expect("clock");
+        let _ = drive(true, &memory, &slot, &mut clock, &mut seq, soon, NS, 200, 200, &full, &crops, |_, _, _| {
+            Ok(box_word("nope", 0, 0, 1, 1))
+        });
+        assert_eq!(clock.last_hold_log, Some(now), "the reorder line shares the one-second hold gate");
+        assert_eq!(seq, 4);
+
+        let mut bare = fresh_clock(now);
+        bare.captured_at = None;
+        let mut bare_seq = 4u64;
+        let bare_full = Cell::new(0);
+        let frames = drive(true, &memory, &slot, &mut bare, &mut bare_seq, now, NS, 200, 200, &bare_full, &crops, |_, _, _| {
+            Ok(box_word("nope", 0, 0, 1, 1))
+        });
+        assert_eq!((frames, bare_full.get(), crops.get()), (1, 1, 0), "no capture still reads the whole frame");
+
+        let (_glass, memory) = glass_memory(10);
+        post(&memory, 4, &[("kept", 1, 2, 3, 4)]);
+        let mut clock = fresh_clock(now);
+        let mut seq = 4u64;
+        let full = Cell::new(0);
+        let crops = Cell::new(0);
+        let frames = drive(false, &memory, &slot, &mut clock, &mut seq, now, NS, 200, 200, &full, &crops, |_, _, _| {
+            Ok(box_word("crop", 0, 0, 1, 1))
+        });
+        assert_eq!((frames, full.get(), crops.get()), (1, 1, 0));
+        assert_eq!(memory.snapshot(Instant::now()).unwrap().text, vec!["page".to_string()]);
+        let src = include_str!("screen_text.rs");
+        let off = src.find("if !regions").expect("switch");
+        let plan = src[off..].find("plan_regions").expect("plan");
+        assert!(!src[off..off + plan].contains("reordered"));
     }
 }
