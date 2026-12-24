@@ -347,6 +347,12 @@ Not run.
 
 Present p50 with `PRESENCE_VISION` off, and with the test double on. Detect milliseconds are for the double only. A named model's row is added when a later ticket names the weights.
 
+## HP7.7 — a short move beside a new sentence
+
+Not run.
+
+P7 in `heat_shared_impl.md`. Two stretches on a release build of that commit, `PRESENCE_SCREEN_REGIONS=1`, `PRESENCE_PICTURES` unset. One move of about one row. One new sentence on an otherwise still page. The short move should log `reason=reordered` and keep the posted book until `due_30s` or a dirty cell the assignment cannot explain. The new sentence should still crop or read the whole frame. New `/tmp` names. The `heat-37*`, `heat-hp45*`, and `heat-65*` files stay. The session does not change the default.
+
 ## VB1 — book against the crop
 
 Not run.

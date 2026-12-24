@@ -44,8 +44,9 @@ The optimization is real, and it is smaller than the concept's shader change.
 | P2 | Rectangles from that field. No OCR change. | `heat: dirty cells merge into rectangles` |
 | P3 | Behind one switch, skip a clean frame. | `screen-text: skip a frame the field says is clean` |
 | P6 | Keep the last field when this tick did not sample, and name an unpaired field. | `heat: keep the field when this tick did not sample` |
+| P7 | Hold, before any copy, when every dirty signature moved by at most two cells. | `screen-text: hold a dirty field whose signatures only moved` |
 
-P0 is the gate. A reading session whose median `sig25` is 0.40 or higher means the fallback would run almost every pass. Do not start P3 on that result. P1 and P2 can still land; they do not change the sampler.
+P0 is the gate. A reading session whose median `sig25` is 0.40 or higher means the fallback would run almost every pass. Do not start P3 on that result. P1 and P2 can still land; they do not change the sampler. P7 starts after P6, which has landed. It does not wait for P5. It does not change the shader. The switch stays off unless set.
 
 ---
 
@@ -353,3 +354,58 @@ The whole-frame fallback stays the right default when the predecessor is missing
 ### Done when
 
 HP6.1–HP6.4 pass. Commit titled `heat: keep the field when this tick did not sample`. The switch stays off unless the operator sets it. HP6.5 is a later commit in `docs/plans/heat_session_record.md`.
+
+---
+
+## P7 — Hold a dirty field whose signatures only moved
+
+### Goal
+
+A short move of glyphs the daemon already measured should keep the posted book. `plan_regions` decides before any copy. Today a dirty cell is a crop, and enough dirty cells are a whole frame. A row that shifts by one cell, or a table that swaps two neighboring rows, dirties every cell whose crossing signature changed, and Tesseract runs again on letters it already read.
+
+The test is host-side, on the two `CellField`s `plan_regions` already holds. A dirty cell is explained when its current `cb` matches a different dirty cell's previous `cb` within two cells. When every dirty cell is explained that way, by a distinct donor, the pass holds. Digits that change in place do not match a neighbor, and this ticket does not hold for them.
+
+### Decisions that bind
+
+1. **The function is `reordered_field(prev, curr, discs) -> bool`.** It sits beside `region_read` in `screen_heat.rs`. `DirtyMap` and `region_read`'s result stay as P2 and P6 defined them. The shader file is untouched. The field is already on the host. There is no new GPU kernel.
+
+2. **A dirty seed is the P2 seed.** Measured (`luma >= 0`), both `cb` values `> 5`, `cell_structure >= SIG_DIRTY` (`0.25`), and the cell center is not in a disc. Disc centers are neither claimants nor donors. Dilation is not part of this set.
+
+3. **A match uses the same step as `cell_structure`.** Donor `j` explains claimant `i` when `i != j`, both are dirty seeds, the Chebyshev distance in cells is at most `MOVE_RADIUS`, and `((curr[i].cb - prev[j].cb).abs() * 12.0) < SIG_DIRTY`. The donor's previous sample is measured (`prev[j].luma >= 0` and `prev[j].cb > 5`). A step of exactly `SIG_DIRTY` is dirty and is not a match. `MOVE_RADIUS` is `2`, next to `SIG_DIRTY`. On a 40 px cell that is 80 px. A move of three cells or more keeps today's crop or whole frame.
+
+4. **The assignment is injective.** Every dirty seed has its own donor. One previous signature does not explain two claimants. Zero dirty seeds returns false, so a clean pair stays `Hold` and does not take this reason. One unexplained seed returns false, and today's `Regions` or `Full` stands. True means there is at least one dirty seed and every one of them is assigned.
+
+5. **Due, stale, and an unusable pair still win.** `plan_regions` consults `reordered_field` only after those checks, and only when `region_read` returned `Regions` or `Full`. `due_unposted`, `due_unstamped`, `due_30s`, `stale_age`, `stale_frame`, `no_field_found`, `field_not_paired`, `shape`, and `unmeasured` stay whole-frame reads. A clean pair stays `Hold`.
+
+6. **A true result is `Plan::Reorder`, and the service treats it as a hold.** No capture, no Tesseract, `seq` unchanged, `last_full` unchanged. `memory.hold` runs as it does for `Hold`. A missing `captured_at` is still `reason=no_capture` and a whole frame. The fraction on the plan is the dilated fraction `region_read` already computed. The log, on the same one-second gate as the hold line, is:
+
+   `[screen-text] regions n=0 fraction={fraction:.4} full=0 reason=reordered age_ms={age_ms} frame_gap={frame_gap}`
+
+   The existing hold line is printed in that same gated moment. `due_30s` still reads the whole frame, because this hold does not stamp `last_full`. The switch-off path returns `read_frame` before `plan_regions` and never logs `reason=reordered`.
+
+### Acceptance
+
+- **HP7.1** Two dirty neighbors, Chebyshev distance 1. The second cell's current `cb` is a copy of the first cell's previous `cb`, and the first cell's current `cb` is a copy of the second cell's previous `cb`. `reordered_field` is true.
+- **HP7.2** The HP7.1 swap at Chebyshev distance 2 is true. The same swap at distance 3 is false.
+- **HP7.3** Two dirty claimants whose only match is one donor are false.
+- **HP7.4** A dirty cell whose new `cb` matches no dirty cell inside the radius is false. A step built as `SIG_DIRTY / 12.0`, the P2 dirty construction, does not count as a match.
+- **HP7.5** `plan_regions` keeps `due_30s`, `stale_age`, `no_field_found`, `field_not_paired`, `shape`, and `unmeasured` as whole-frame reads on a pair that would otherwise assign. A clean pair stays `Hold`. A `Full` pair that assigns is `Reorder`, and its fraction is the dilated fraction. A `Regions` pair with one unexplained seed stays the crop `region_read` already returned.
+- **HP7.6** `service_pass` on `Reorder` does not call the OCR callback, does not copy a frame, does not bump `seq`, and does not set `last_full`. The gated log contains `reason=reordered`, `n=0`, and `full=0`. With the switch unset, the pass is `read_frame` and the log has no `reason=reordered`. The page-mode slice from `fn ocr_frame` to `pub fn spawn` still has one `--psm 3` command and does not contain `"6"`. `cargo test --manifest-path daemon/Cargo.toml --bin presence-daemon screen_heat:: --offline` and `screen_text::tests::hp3_` pass, along with the new tests. The viseme failure remains the only daemon-suite failure. 44 warnings stay. No rustfmt, no cargo-fix.
+- **HP7.7** Not this commit. Two stretches on a release build of this commit, `PRESENCE_SCREEN_REGIONS=1`, `PRESENCE_PICTURES` unset, sliced into new `/tmp` names. The existing `heat-37*`, `heat-hp45*`, and `heat-65*` files stay. One stretch is a move of about one row. One stretch adds a sentence on an otherwise still page. The record is its own commit in `docs/plans/heat_session_record.md`. The short move should log `reason=reordered` and keep the posted book until `due_30s` or a dirty cell the assignment cannot explain. The new sentence should still crop or read the whole frame. The session does not change the default.
+
+### Out of scope
+
+| Left out | Why |
+| --- | --- |
+| Digits that change in place, as in htop | The new signature matches nothing nearby, so the assignment fails and today's read stands. Comparing the posted word book is a later ticket. |
+| A 95% token overlap, and a backoff clock that grows toward 30 s | This hold already waits out `due_30s`. The word-book ticket is where a partial overlap would be defined. |
+| Raising `MOVE_RADIUS` past 2 | A faster move keeps today's crop or whole frame. The radius is two cells, not a fling. |
+| A glyph admitter, or a backoff on a hot region that returns no words | Different signals. Neither is specified here. |
+| Flipping `PRESENCE_SCREEN_REGIONS` to the default | HP7.7 is the measurement. The switch stays off unless set. |
+| A GPU sort, a shader change, or a readback of the overlay image | The two fields are already on the host. P3's ban on a second screencopy stays. |
+| `DirtyMap`, `SIG_DIRTY`, `FULL_FRACTION`, `MAX_RECTS` | P2's cuts stay. This ticket adds a hold in front of `Regions` and `Full`. It does not retune them. |
+| P5 and the picture constants | The proposer is not the input. Placement still reads `grid.heat` only. |
+
+### Done when
+
+HP7.1–HP7.6 pass. Commit titled `screen-text: hold a dirty field whose signatures only moved`. The switch stays off unless the operator sets it. HP7.7 is a later commit in `docs/plans/heat_session_record.md`.
