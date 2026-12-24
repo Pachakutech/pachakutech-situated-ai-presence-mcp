@@ -29,6 +29,8 @@ Make the heat shader the one place that decides **which parts of the screen chan
 
 ## 3. Design
 
+P0–P3 do not build this buffer. P4 writes `text`, `color`, and `edge`, as `heat_pictures_impl.md` binds.
+
 ### 3.1 New per-cell signals (shader side)
 Add a second SSBO, `CellSignals`, one `uvec4`/`vec4` per cell, written by the same dispatch. The existing `Cell` buffer and the `heat` blend stay byte-identical, so placement does not change.
 
@@ -107,7 +109,7 @@ The proposer is the heat-side half. The encoder choice is **deferred**: any smal
 
 - **Region rule:** connected cells with low `text`, high `chroma` or high texture variance, size at least some minimum (start 160 x 120 px), and **stable** for N consecutive frames (start 5, about 0.5 s), so scrolling and video do not generate work.
 - **Embed-on-change only:** key each region by position plus a hash of its `sig` cells; recompute only when the key changes. Cache the vector.
-- **Crop source:** the `screen_patch.comp` atlas already copies screen rectangles into tiles on the GPU; check whether its tile size (`TILE`) and tile count fit picture crops before adding a second copy path. If not, a small dedicated crop pass is needed.
+- **Crop source:** the `screen_patch.comp` atlas already copies screen rectangles into tiles on the GPU; check whether its tile size (`TILE`) and tile count fit picture crops before adding a second copy path. If not, a small dedicated crop pass is needed. Answered: the atlas does not fit. See `heat_pictures_impl.md`.
 - **Output:** a typed channel `pictureRegions` with `{rect, embedding or label, sampledNs, ttlMs}`, matching your existing convention.
 - **Crop ring:** a fixed-size ring of crop buffers (latest-wins, drop-oldest). A full ring drops the proposal. It never blocks the overlay.
 
@@ -116,6 +118,8 @@ The proposer is the heat-side half. The encoder choice is **deferred**: any smal
 - Every consumer logs one line per pass with: engine, regions, area fraction, ms, and whether it fell back to `Full`. These lines are the data for tuning thresholds.
 
 ## 7. Work breakdown
+
+The P0–P3 rows are superseded by `heat_shared_impl.md`.
 
 | Step | Deliverable | Done when |
 |---|---|---|
