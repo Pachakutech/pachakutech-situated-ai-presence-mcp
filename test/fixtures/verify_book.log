@@ -1,0 +1,6 @@
+# n=4 agree=1 next_line=1 missing=1 ocr_failed=1
+[locate] verify book=1 result=agree
+[locate] verify book=1 result=next_line
+[locate] verify book=1 result=missing
+[locate] verify book=1 result=ocr_failed
+[locate] verify book=1 result=agreed

@@ -53,6 +53,14 @@ function fail(source: string, error: string, hint: string): LocateErr {
   return { ok: false, source, error, hint };
 }
 
+/** One line for a book hit that reached the crop. A window photograph writes none. */
+export function verifyBookLine(checked: LocateErr | { ok: true }): string {
+  if (checked.ok) return "[locate] verify book=1 result=agree";
+  if (checked.hint.includes("includes the next line")) return "[locate] verify book=1 result=next_line";
+  if (checked.hint.includes("does not contain the query")) return "[locate] verify book=1 result=missing";
+  return "[locate] verify book=1 result=ocr_failed";
+}
+
 function sameWindow(a: Client, b: Client): boolean {
   return a.address === b.address && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 }
@@ -213,6 +221,7 @@ export async function locateStill(opts: StillOpts, deps: StillDeps): Promise<Loc
       const neighbors = neighborTexts(lines, found);
       if (opts.verify) {
         const checked = await verifyBox(screenBox, opts.query, neighbors, deps, opts.source);
+        if (fromMemory) deps.log(verifyBookLine(checked));
         if (!checked.ok && checked.hint.includes("includes the next line")) {
           deps.log("locate: the crop also holds the next line; highlighting the matched text");
         } else if (!checked.ok) {

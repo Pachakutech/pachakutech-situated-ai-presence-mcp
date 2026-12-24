@@ -46,3 +46,4 @@ core
 *.out
 *.log
 !daemon/testdata/heat_baseline.log
+!test/fixtures/verify_book.log
