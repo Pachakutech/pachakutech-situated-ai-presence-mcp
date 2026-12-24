@@ -277,9 +277,9 @@ struct SamplerClock {
 }
 
 enum Plan {
-    Hold,
-    Whole { n: usize, fraction: f32 },
-    Crop { rects: Vec<PixelRect>, fraction: f32, screen_w: u32, screen_h: u32 },
+    Hold { age_ms: i64, frame_gap: i64 },
+    Whole { n: usize, fraction: f32, reason: &'static str, age_ms: i64, frame_gap: i64 },
+    Crop { rects: Vec<PixelRect>, fraction: f32, screen_w: u32, screen_h: u32, age_ms: i64, frame_gap: i64 },
 }
 
 enum Step {
@@ -289,18 +289,37 @@ enum Step {
     Ocr(String),
 }
 
-fn full_due(posted: bool, last_full: Option<Instant>, now: Instant) -> bool {
+fn due_reason(posted: bool, last_full: Option<Instant>, now: Instant) -> Option<&'static str> {
     if !posted {
-        return true;
+        return Some("due_unposted");
     }
     match last_full {
-        None => true,
-        Some(at) => now.saturating_duration_since(at) >= FULL_READ_AFTER,
+        None => Some("due_unstamped"),
+        Some(at) if now.saturating_duration_since(at) >= FULL_READ_AFTER => Some("due_30s"),
+        Some(_) => None,
     }
 }
 
-fn field_stale(curr: &CellField, now_ns: u64, glass_frame: u64) -> bool {
-    now_ns.saturating_sub(curr.sampled_ns) > FIELD_STALE_NS || curr.engine_frame.saturating_add(2) < glass_frame
+fn stale_reason(curr: &CellField, now_ns: u64, glass_frame: u64) -> Option<&'static str> {
+    let age = now_ns.saturating_sub(curr.sampled_ns) > FIELD_STALE_NS;
+    let frame = curr.engine_frame.saturating_add(2) < glass_frame;
+    match (age, frame) {
+        (true, true) => Some("stale_age,stale_frame"),
+        (true, false) => Some("stale_age"),
+        (false, true) => Some("stale_frame"),
+        (false, false) => None,
+    }
+}
+
+/// Age of the current sample, and glass frame minus the field frame. `-1` is
+/// no current field. The pass does not change because these numbers exist.
+fn field_facts(curr: Option<&CellField>, now_ns: u64, glass_frame: u64) -> (i64, i64) {
+    let Some(curr) = curr else {
+        return (-1, -1);
+    };
+    let age_ms = (now_ns.saturating_sub(curr.sampled_ns) / 1_000_000) as i64;
+    let frame_gap = glass_frame as i64 - curr.engine_frame as i64;
+    (age_ms, frame_gap)
 }
 
 /// What this pass should do, before any copy. A two-cell gap stays two
@@ -314,27 +333,57 @@ fn plan_regions(
     pair: Option<(Option<std::sync::Arc<CellField>>, std::sync::Arc<CellField>)>,
     discs: &[((i32, i32), i32)],
 ) -> Plan {
-    if full_due(posted, last_full, now) {
-        return Plan::Whole { n: 0, fraction: 1.0 };
+    let (age_ms, frame_gap) = field_facts(pair.as_ref().map(|(_, curr)| curr.as_ref()), now_ns, glass_frame);
+    if let Some(reason) = due_reason(posted, last_full, now) {
+        return Plan::Whole { n: 0, fraction: 1.0, reason, age_ms, frame_gap };
     }
     let Some((prev, curr)) = pair else {
-        return Plan::Whole { n: 0, fraction: 1.0 };
+        return Plan::Whole { n: 0, fraction: 1.0, reason: "no_field_found", age_ms, frame_gap };
     };
-    if field_stale(&curr, now_ns, glass_frame) {
-        return Plan::Whole { n: 0, fraction: 1.0 };
+    if let Some(reason) = stale_reason(&curr, now_ns, glass_frame) {
+        return Plan::Whole { n: 0, fraction: 1.0, reason, age_ms, frame_gap };
     }
     let read = region_read(prev.as_deref(), &curr, discs);
     let fraction = read.fraction.unwrap_or(1.0);
     match read.map {
-        DirtyMap::Clean => Plan::Hold,
+        DirtyMap::Clean => Plan::Hold { age_ms, frame_gap },
         DirtyMap::Regions(rects) => Plan::Crop {
             rects,
             fraction,
             screen_w: curr.screen_w,
             screen_h: curr.screen_h,
+            age_ms,
+            frame_gap,
         },
-        DirtyMap::Full | DirtyMap::Unknown => Plan::Whole { n: 0, fraction },
+        DirtyMap::Full => Plan::Whole { n: 0, fraction, reason: "full", age_ms, frame_gap },
+        DirtyMap::Unknown => Plan::Whole {
+            n: 0,
+            fraction,
+            reason: unknown_cause(prev.as_deref(), &curr),
+            age_ms,
+            frame_gap,
+        },
     }
+}
+
+/// Log name for a `DirtyMap::Unknown` that due and stale did not take.
+/// Same three early returns as `region_read`, in that order. The enum stays
+/// `Unknown`.
+fn unknown_cause(prev: Option<&CellField>, curr: &CellField) -> &'static str {
+    let Some(prev) = prev else {
+        return "field_not_paired";
+    };
+    let n = (curr.cols as usize).saturating_mul(curr.rows as usize);
+    if curr.cols == 0
+        || curr.rows == 0
+        || curr.cells.len() != n
+        || prev.cols != curr.cols
+        || prev.rows != curr.rows
+        || prev.cells.len() != n
+    {
+        return "shape";
+    }
+    "unmeasured"
 }
 
 fn glass_discs(memory: &TextMemory) -> [((i32, i32), i32); 1] {
@@ -345,8 +394,11 @@ fn glass_discs(memory: &TextMemory) -> [((i32, i32), i32); 1] {
     )]
 }
 
-fn regions_log_line(n: usize, fraction: f32, full: bool) -> String {
-    format!("[screen-text] regions n={n} fraction={fraction:.4} full={}", if full { 1 } else { 0 })
+fn regions_log_line(n: usize, fraction: f32, full: bool, reason: &str, age_ms: i64, frame_gap: i64) -> String {
+    format!(
+        "[screen-text] regions n={n} fraction={fraction:.4} full={} reason={reason} age_ms={age_ms} frame_gap={frame_gap}",
+        if full { 1 } else { 0 }
+    )
 }
 
 fn hold_log_line(words: usize, pixel_age_ms: u128, engine_frame: u64) -> String {
@@ -623,16 +675,18 @@ where
         return read_frame(memory, clock, seq, now, source, dir, None, ocr_full);
     }
     let posted = memory.has_reading();
-    if full_due(posted, clock.last_full, now) {
-        let line = Some(regions_log_line(0, 1.0, true));
+    let glass_frame = memory.glass().frame.load(Ordering::Relaxed);
+    let pair = fields.pair();
+    if let Some(reason) = due_reason(posted, clock.last_full, now) {
+        let (age_ms, frame_gap) = field_facts(pair.as_ref().map(|(_, curr)| curr.as_ref()), now_ns, glass_frame);
+        let line = Some(regions_log_line(0, 1.0, true, reason, age_ms, frame_gap));
         return read_frame(memory, clock, seq, now, source, dir, line, ocr_full);
     }
-    let glass_frame = memory.glass().frame.load(Ordering::Relaxed);
-    let plan = plan_regions(posted, clock.last_full, now, now_ns, glass_frame, fields.pair(), &glass_discs(memory));
+    let plan = plan_regions(posted, clock.last_full, now, now_ns, glass_frame, pair, &glass_discs(memory));
     match plan {
-        Plan::Hold => {
+        Plan::Hold { age_ms, frame_gap } => {
             let Some(captured_at) = clock.captured_at else {
-                let line = Some(regions_log_line(0, 1.0, true));
+                let line = Some(regions_log_line(0, 1.0, true, "no_capture", age_ms, frame_gap));
                 return read_frame(memory, clock, seq, now, source, dir, line, ocr_full);
             };
             if let Some(held) = memory.hold(now, captured_at) {
@@ -642,11 +696,11 @@ where
             }
             Step::Gap { started: now }
         }
-        Plan::Whole { n, fraction } => {
-            let line = Some(regions_log_line(n, fraction, true));
+        Plan::Whole { n, fraction, reason, age_ms, frame_gap } => {
+            let line = Some(regions_log_line(n, fraction, true, reason, age_ms, frame_gap));
             read_frame(memory, clock, seq, now, source, dir, line, ocr_full)
         }
-        Plan::Crop { rects, fraction, screen_w, screen_h } => {
+        Plan::Crop { rects, fraction, screen_w, screen_h, age_ms, frame_gap } => {
             let (engine_frame, started, frame) = match begin_capture(source, memory) {
                 Ok(captured) => captured,
                 Err(step) => return step,
@@ -655,7 +709,7 @@ where
                 if let Some(line) = take_size_note(&mut clock.size_noted, screen_w, screen_h) {
                     eprintln!("{line}");
                 }
-                let line = Some(regions_log_line(rects.len(), 1.0, true));
+                let line = Some(regions_log_line(rects.len(), 1.0, true, "size", age_ms, frame_gap));
                 return finish_full(
                     memory,
                     clock,
@@ -682,7 +736,7 @@ where
                 return Step::Gap { started };
             }
             let reading = merge_crops(posted_words.as_ref(), &succeeded, frame.width, frame.height);
-            let line = Some(regions_log_line(rects.len(), fraction, false));
+            let line = Some(regions_log_line(rects.len(), fraction, false, "crop", age_ms, frame_gap));
             if publish_pass(memory, seq, reading, engine_frame, started, line) {
                 clock.captured_at = Some(started);
             }
@@ -1132,7 +1186,54 @@ mod tests {
         let mut local = box_word("new", 5, 6, 8, 8);
         offset_words(&mut local, 40, 40);
         assert_eq!((local.x[0], local.y[0]), (45, 46));
-        assert_eq!(regions_log_line(1, 9.0f32 / 25.0, false), "[screen-text] regions n=1 fraction=0.3600 full=0");
+        assert_eq!(
+            regions_log_line(1, 9.0f32 / 25.0, false, "crop", 0, 0),
+            "[screen-text] regions n=1 fraction=0.3600 full=0 reason=crop age_ms=0 frame_gap=0"
+        );
+    }
+
+    #[test]
+    fn hp3_whole_frame_reason_names_the_gate() {
+        let now = Instant::now();
+        assert_eq!(due_reason(false, None, now), Some("due_unposted"));
+        assert_eq!(due_reason(true, None, now), Some("due_unstamped"));
+        let earlier = now.checked_sub(FULL_READ_AFTER).expect("clock");
+        assert_eq!(due_reason(true, Some(earlier), now), Some("due_30s"));
+        assert_eq!(due_reason(true, Some(now), now), None);
+
+        let fresh = heat_grid(1, 1, 40, 40, 10, NS, &[]);
+        assert_eq!(stale_reason(&fresh, NS, 12), None);
+        assert_eq!(stale_reason(&fresh, NS + FIELD_STALE_NS, 10), None);
+        assert_eq!(stale_reason(&fresh, NS + FIELD_STALE_NS + 1, 10), Some("stale_age"));
+        assert_eq!(stale_reason(&fresh, NS, 13), Some("stale_frame"));
+        assert_eq!(stale_reason(&fresh, NS + FIELD_STALE_NS + 1, 13), Some("stale_age,stale_frame"));
+
+        let missing = plan_regions(true, Some(now), now, NS, 10, None, &[]);
+        match missing {
+            Plan::Whole { reason, age_ms, frame_gap, n, fraction } => {
+                assert_eq!((reason, age_ms, frame_gap, n, fraction), ("no_field_found", -1, -1, 0, 1.0));
+            }
+            _ => panic!("a missing slot is no_field_found"),
+        }
+
+        let curr = Arc::new(heat_grid(1, 1, 40, 40, 10, NS, &[]));
+        let unpaired = plan_regions(true, Some(now), now, NS, 10, Some((None, curr)), &[]);
+        match unpaired {
+            Plan::Whole { reason, age_ms, frame_gap, fraction, .. } => {
+                assert_eq!((reason, age_ms, frame_gap, fraction), ("field_not_paired", 0, 0, 1.0));
+            }
+            _ => panic!("no previous field is field_not_paired"),
+        }
+
+        let stale = Arc::new(heat_grid(1, 1, 40, 40, 10, NS, &[]));
+        let aged = plan_regions(true, Some(now), now, NS + FIELD_STALE_NS + 1_000_000, 13, Some((None, stale)), &[]);
+        match aged {
+            Plan::Whole { reason, age_ms, frame_gap, .. } => {
+                assert_eq!(reason, "stale_age,stale_frame");
+                assert_eq!((age_ms, frame_gap), (501, 3));
+            }
+            _ => panic!("age and frame both stale"),
+        }
     }
 
     #[test]
@@ -1215,11 +1316,11 @@ mod tests {
         );
         assert_eq!(whole, (1, 1, 0), "full");
 
-        let unknown = full_reads(&mut |_, slot, _| slot.store(Some(Arc::new(heat_grid(5, 5, 200, 200, 10, NS, &[])))), 200, 200, NS);
-        assert_eq!(unknown, (1, 1, 0), "unknown");
+        let unpaired = full_reads(&mut |_, slot, _| slot.store(Some(Arc::new(heat_grid(5, 5, 200, 200, 10, NS, &[])))), 200, 200, NS);
+        assert_eq!(unpaired, (1, 1, 0), "field_not_paired");
 
         let empty = full_reads(&mut |_, _, _| {}, 200, 200, NS);
-        assert_eq!(empty, (1, 1, 0), "empty slot");
+        assert_eq!(empty, (1, 1, 0), "no_field_found");
 
         let stale_ns = full_reads(&mut |_, slot, _| store_pair(slot, 5, 5, 200, 200, &[]), 200, 200, NS + FIELD_STALE_NS + 1);
         assert_eq!(stale_ns, (1, 1, 0), "stale ns");
@@ -1400,5 +1501,79 @@ mod tests {
         assert!(crop.contains("offset_words"));
         assert!(src.contains("const MIN_GAP: Duration = Duration::from_millis(100)"));
         assert!(src.contains("pub const MAX_AGE: Duration = Duration::from_secs(8)"));
+    }
+
+    fn whole(plan: Plan) -> (&'static str, i64, i64, usize, f32) {
+        match plan {
+            Plan::Whole { reason, age_ms, frame_gap, n, fraction } => (reason, age_ms, frame_gap, n, fraction),
+        Plan::Hold { .. } => panic!("expected a whole frame, got a hold"),
+        Plan::Crop { .. } => panic!("expected a whole frame, got a crop"),
+        }
+    }
+
+    #[test]
+    fn hp6_names_an_empty_slot_and_an_unpaired_field() {
+        let now = Instant::now();
+        let posted = Some(now);
+        assert_eq!(
+            whole(plan_regions(true, posted, now, NS, 10, None, &[])),
+            ("no_field_found", -1, -1, 0, 1.0)
+        );
+
+        let curr = Arc::new(heat_grid(1, 1, 40, 40, 10, NS, &[]));
+        assert_eq!(
+            whole(plan_regions(true, posted, now, NS, 10, Some((None, Arc::clone(&curr))), &[])),
+            ("field_not_paired", 0, 0, 0, 1.0)
+        );
+
+        let prev = Arc::new(heat_grid(1, 1, 40, 40, 10, NS, &[]));
+        let wider = Arc::new(heat_grid(2, 1, 80, 40, 11, NS, &[]));
+        assert_eq!(
+            whole(plan_regions(true, posted, now, NS, 11, Some((Some(prev), wider)), &[])),
+            ("shape", 0, 0, 0, 1.0)
+        );
+
+        let mut quiet_prev = heat_grid(1, 1, 40, 40, 10, NS, &[]);
+        let mut quiet_curr = heat_grid(1, 1, 40, 40, 11, NS, &[]);
+        quiet_prev.cells[0].luma = -1.0;
+        quiet_curr.cells[0].luma = -1.0;
+        assert_eq!(
+            whole(plan_regions(
+                true,
+                posted,
+                now,
+                NS,
+                11,
+                Some((Some(Arc::new(quiet_prev)), Arc::new(quiet_curr))),
+                &[],
+            )),
+            ("unmeasured", 0, 0, 0, 1.0)
+        );
+
+        let aged = Arc::new(heat_grid(1, 1, 40, 40, 10, NS, &[]));
+        assert_eq!(
+            whole(plan_regions(
+                true,
+                posted,
+                now,
+                NS + FIELD_STALE_NS + 1_000_000,
+                10,
+                Some((None, aged)),
+                &[],
+            )),
+            ("stale_age", 501, 0, 0, 1.0)
+        );
+
+        let first_prev = Arc::new(heat_grid(1, 1, 40, 40, 10, NS, &[]));
+        let first_curr = Arc::new(heat_grid(1, 1, 40, 40, 11, NS, &[]));
+        assert!(matches!(
+            plan_regions(true, posted, now, NS, 11, Some((Some(first_prev), Arc::clone(&first_curr))), &[]),
+            Plan::Hold { age_ms: 0, frame_gap: 0 }
+        ));
+        let second_curr = Arc::new(heat_grid(1, 1, 40, 40, 12, NS, &[]));
+        assert!(matches!(
+            plan_regions(true, posted, now, NS, 12, Some((Some(first_curr), second_curr)), &[]),
+            Plan::Hold { age_ms: 0, frame_gap: 0 }
+        ));
     }
 }

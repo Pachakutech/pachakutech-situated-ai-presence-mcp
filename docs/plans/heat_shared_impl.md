@@ -43,6 +43,7 @@ The optimization is real, and it is smaller than the concept's shader change.
 | P1 | A stamped field other threads can read. | `heat: publish the cell field with its frame` |
 | P2 | Rectangles from that field. No OCR change. | `heat: dirty cells merge into rectangles` |
 | P3 | Behind one switch, skip a clean frame. | `screen-text: skip a frame the field says is clean` |
+| P6 | Keep the last field when this tick did not sample, and name an unpaired field. | `heat: keep the field when this tick did not sample` |
 
 P0 is the gate. A reading session whose median `sig25` is 0.40 or higher means the fallback would run almost every pass. Do not start P3 on that result. P1 and P2 can still land; they do not change the sampler.
 
@@ -302,3 +303,53 @@ With `PRESENCE_SCREEN_REGIONS=1`, a clean field keeps the last reading and does 
 ### Done when
 
 HP3.1–HP3.6 pass, and HP0.4's reading median `sig25` was under 0.40. Commit titled `screen-text: skip a frame the field says is clean`. The switch stays off unless the operator sets it. HP3.7 is the report the concept's section 7a asked for, appended to `docs/plans/heat_session_record.md`, and it is what decides whether the switch becomes the default. That decision is not this commit.
+
+---
+
+## P6 — Keep the last field when this tick did not sample
+
+### Goal
+
+A still page stays on quiet pairs. `PRESENCE_SCREEN_REGIONS=1` already consults the heat field. On `/tmp/heat-37-reason-reading.log` (frames 141–1226, 108.5 s, switch on) that consultation fell through to the whole frame 34 times: 14 `no_pair` and 20 `unknown`. Thirteen holds ran, each for under a second, and the next published pass was a whole frame again. Measured `sig25` was 0.0000 at the median and at the 95th percentile. The two lines that moved were frame 1185 (`sig25=0.0008`) and frame 1209 (`sig25=0.0015`), after the last pass had already been sent. The clear is `note_frame_advanced`: `draw` collects, and a capture tick that recorded no new grid then deletes the field it just stored.
+
+The whole-frame fallback stays the right default when the predecessor is missing. This ticket stops manufacturing that miss on a tick that merely advanced the capture counter. The empty-slot token on that log was `no_pair`. An empty slot is now `no_field_found`.
+
+### Decisions that bind
+
+1. **`note_frame_advanced` does not drop the published field.** A capture tick that elapsed `CAPTURE_INTERVAL` without recording a heat dispatch leaves the slot as `collect` stored it. `engine_frame` and `sampled_ns` stay the values from that collect. They are not rewritten to the frame that is about to increment. The sampler already full-reads a sample older than 500 ms or more than 2 frames behind the glass. That rule stays.
+
+2. **These clears stay.** `note_failure`, `record` on a zero-size view, a `pending_update` whose `capture_view()` is `None`, and a `cols`/`rows` change still store `None`. `collect` with nothing written still returns without touching the slot.
+
+3. **The regions line splits `DirtyMap::Unknown`.** The enum stays, so HP2.3 and HP2.5 still say `Unknown`. The log token `unknown` is retired. `plan_regions` reaches this split only after the due and stale checks, which still win:
+
+   | Cause inside `region_read` | `reason` | Pass |
+   | --- | --- | --- |
+   | `prev` is `None` | `field_not_paired` | Whole frame. `n=0`, `fraction=1.0000`. |
+   | `cols`, `rows`, or cell-length differ | `shape` | Whole frame. `n=0`, `fraction=1.0000`. |
+   | No cell has `luma >= 0` | `unmeasured` | Whole frame. `n=0`, `fraction=1.0000`. |
+
+   An empty slot logs `no_field_found`. `field_not_paired` is one stored field with no predecessor. A quiet pair is two stored fields and a clean diff, and it may follow another quiet pair.
+
+4. **Comments that describe the old clear are updated in the same commit.** That is the comment on `collect` about `note_frame_advanced`, the comment on `note_frame_advanced`, and the comment in `overlay.rs` immediately above `note_heat_frame_advanced`.
+
+### Acceptance
+
+- **HP6.1** After a field is stored, `note_frame_advanced` with nothing written leaves `load()` as that field, with the same `engine_frame` and `sampled_ns`. The next same-shape `observe` is not a baseline. The body of `fn note_frame_advanced`, through the start of the next function, does not contain `invalidate_field`.
+- **HP6.2** `note_failure`, a zero-size `record`, and a shape change still leave the slot empty. The next same-shape grid is a baseline.
+- **HP6.3** `plan_regions` on `(None, curr)` for a fresh sample logs `field_not_paired`. A shape mismatch logs `shape`. A pair with no measured cell logs `unmeasured`. An empty slot logs `no_field_found`. A fresh quiet pair is `Hold`, and the next fresh quiet pair is `Hold` again. A sample older than 500 ms, including one whose predecessor is missing, still logs `stale_age` before the unpaired name.
+- **HP6.4** `cargo test --manifest-path daemon/Cargo.toml --bin presence-daemon screen_text::tests::hp3_ --offline` and the `screen_heat::` tests pass. The page-mode slice still has one `--psm 3` command. The viseme failure remains the only daemon-suite failure. 44 warnings stay. No rustfmt, no cargo-fix.
+- **HP6.5** One steady reading on a release build of this commit, `PRESENCE_SCREEN_REGIONS=1`, `PRESENCE_PICTURES` unset, sliced with `start=$(wc -l)` / `end=$(wc -l)` / `sed` into a new `/tmp` name. The existing `heat-37*` and `heat-hp45*` files stay. The record goes in `docs/plans/heat_session_record.md` as its own commit. A still page should be `field_not_paired` once, then holds, until the bottom line changes (`reason=crop`) or the 30 s clock fires (`due_30s`). That session decides nothing about the default. It is not this commit.
+
+### Out of scope
+
+| Left out | Why |
+| --- | --- |
+| Widening 500 ms or the 2-frame stale rule | A field that is actually old should still full-read. |
+| Restamping `engine_frame` when the counter ticks | The stamp is the collect that wrote the grid. |
+| Flipping `PRESENCE_SCREEN_REGIONS` to the default | HP6.5 is the measurement. The switch stays off unless set. |
+| Picture constants, P5, `PRESENCE_PICTURES` | `store(None)` will no longer run on an unsampled tick, so a picture run is not reset there. Retuning that proposer is a different ticket. |
+| Cropping the overlay dmabuf, Vulkan OCR | P3's out-of-scope rows still hold. |
+
+### Done when
+
+HP6.1–HP6.4 pass. Commit titled `heat: keep the field when this tick did not sample`. The switch stays off unless the operator sets it. HP6.5 is a later commit in `docs/plans/heat_session_record.md`.

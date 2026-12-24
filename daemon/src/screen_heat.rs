@@ -321,8 +321,8 @@ impl ScreenHeat {
     pub fn collect(&mut self, engine_frame: u64) {
         let Some(written) = self.written.take() else {
             // This present has no finished dispatch. Leave the published field,
-            // so the next real collect still has a pair. `note_frame_advanced`
-            // drops it when the capture counter moves and nothing was written.
+            // so the next real collect still has a pair. A capture tick that
+            // only advances the counter leaves that field too.
             return;
         };
         let discs = [(written.mask_a, written.disc_a), (written.mask_b, written.disc_b)];
@@ -546,13 +546,10 @@ impl ScreenHeat {
         self.fields.invalidate();
     }
 
-    /// The capture counter is about to move. A draw that left no grid drops
-    /// the field. One that recorded a dispatch keeps the field already published.
-    pub fn note_frame_advanced(&self) {
-        if self.written.is_none() {
-            self.invalidate_field();
-        }
-    }
+    /// The capture counter is about to move. The published field stays the
+    /// collect that stored it. `engine_frame` and `sampled_ns` are not moved
+    /// onto the frame that is about to increment.
+    pub fn note_frame_advanced(&self) {}
 
     /// The slot the sampler reads. The overlay thread is the only writer.
     pub fn field_slot(&self) -> Arc<CellFieldSlot> {
@@ -2252,6 +2249,57 @@ mod tests {
         assert_eq!(mem.slot.stored_run(key), 4);
         let line = mem.note_pictures(true, &[]).expect("the off pass did not consume the field");
         assert_eq!(line, "[pictures] frame=6 seeds=12 regions=1 stable=1 capped=0 bytes=192");
+    }
+
+    #[test]
+    fn hp6_an_unsampled_tick_keeps_the_field() {
+        let src = include_str!("screen_heat.rs");
+        let start = src.find("fn note_frame_advanced").expect("note_frame_advanced");
+        let after = start + "fn note_frame_advanced".len();
+        let next = src[after..].find("\n    pub fn ").expect("next fn");
+        let body = &src[start..after + next];
+        assert!(!body.contains("invalidate_field"), "{body}");
+
+        let mut mem = FieldMemory::new();
+        let first = mem.observe(grid_of(2, 2, 7, 70, cell(0.4, 6.0, 0.0)));
+        assert!(first.baseline);
+        let stored = mem.load().expect("stored field");
+        assert_eq!((stored.engine_frame, stored.sampled_ns), (7, 70));
+        // The capture tick does not clear the slot. The stamps stay the collect.
+        let kept = mem.load().expect("field after the tick");
+        assert_eq!((kept.engine_frame, kept.sampled_ns), (7, 70));
+        let next_grid = mem.observe(grid_of(2, 2, 8, 80, cell(0.4, 6.0, 0.0)));
+        assert!(!next_grid.baseline);
+        assert_eq!(mem.load().expect("paired field").engine_frame, 8);
+    }
+
+    #[test]
+    fn hp6_a_real_clear_still_drops_the_field() {
+        let src = include_str!("screen_heat.rs");
+        let fail = src.find("pub fn note_failure(").expect("note_failure");
+        let invalidate = src[fail..].find("pub fn invalidate_field").expect("invalidate_field");
+        assert!(src[fail..fail + invalidate].contains("invalidate_field"));
+
+        let record = src.find("pub fn record(").expect("record");
+        let zero = src[record..].find("view.width == 0").expect("zero-size record");
+        let zero_at = record + zero;
+        assert!(src[zero_at..zero_at + 180].contains("invalidate_field"));
+
+        let mut mem = FieldMemory::new();
+        mem.observe(grid_of(2, 2, 1, 10, cell(0.4, 6.0, 0.0)));
+        mem.invalidate();
+        assert!(mem.load().is_none());
+        let after_clear = mem.observe(grid_of(2, 2, 2, 20, cell(0.4, 6.0, 0.0)));
+        assert!(after_clear.baseline);
+
+        let mut mem = FieldMemory::new();
+        mem.observe(grid_of(2, 2, 1, 10, cell(0.4, 6.0, 0.0)));
+        mem.observe(grid_of(2, 2, 2, 20, cell(0.4, 6.0, 0.0)));
+        let changed = mem.observe(grid_of(4, 1, 3, 30, cell(0.4, 6.0, 0.0)));
+        assert!(changed.baseline);
+        assert!(mem.load().is_none());
+        let next = mem.observe(grid_of(4, 1, 4, 40, cell(0.4, 6.0, 0.0)));
+        assert!(next.baseline);
     }
 }
 

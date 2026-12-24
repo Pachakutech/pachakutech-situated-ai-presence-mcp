@@ -3703,8 +3703,8 @@ pub fn run(
                     present_started.elapsed().as_secs_f32() * 1000.0,
                 );
                 if got || last_capture.elapsed() >= CAPTURE_INTERVAL {
-                    // The counter is about to move. A draw that left no grid
-                    // must not keep a field stamped for the frame before this one.
+                    // The counter is about to move. The field stays the collect
+                    // that stored it. This tick does not restamp that field.
                     gpu.note_heat_frame_advanced();
                     last_capture = Instant::now();
                     text_memory.glass().frame.fetch_add(1, Ordering::Relaxed);
