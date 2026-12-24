@@ -4,6 +4,8 @@
 
 **Implementation of the first four steps** is `heat_shared_impl.md`. The crossing signature is already in `cells[id].cb` as `sig + 10`. Those tickets measure that channel and, once the numbers say a quiet page stays quiet, skip a clean frame. They do not add a second buffer, and they do not add columns to `queryScreenText`. **P4 and P5** are `heat_pictures_impl.md`. That note answers the atlas check in section 5: the appearance atlas is not a crop source. Section 9 stays here.
 
+The measured runs are in section 7a. The blocks are [`heat_session_record.md`](heat_session_record.md). The verdict is [`complete/heat-epic-done.md`](complete/heat-epic-done.md).
+
 ## 1. Goal
 
 Make the heat shader the one place that decides **which parts of the screen changed and what kind of content they hold**. Every screen-reading actor then asks that question of the heat grid instead of re-reading the whole frame:
@@ -103,6 +105,8 @@ Record a set of real sessions (reading, coding, browsing, scrolling, a video). R
 - Tesseract CPU-seconds per minute: report the ratio. Target at least 3x less on mostly-static sessions (a target, not a measured figure).
 - Zero regressions in the `queryScreenText`, locate, and tour tests that exist today.
 
+The runs that exist, and the targets still open, are in section 7a.
+
 ## 5. Consumer B: picture-region proposer (for the image encoder)
 
 The proposer is the heat-side half. The encoder choice is **deferred**: any small open-vocabulary image encoder behind a trait returning a vector.
@@ -135,6 +139,28 @@ Each step leaves the daemon runnable. P1 changes no behavior; P3 is the first us
 ## 7a. Before and after report (required deliverable)
 
 The P0 instrumentation is not only a go/no-go check. It is the **measuring instrument for the whole change**, and the process is not complete until it has produced a written before and after report.
+
+### Results
+
+These runs are on this machine. Dates, daemon commits, and the script blocks are in [`heat_session_record.md`](heat_session_record.md). The verdict for a later branch is [`complete/heat-epic-done.md`](complete/heat-epic-done.md). Raw logs stayed in `/tmp`.
+
+HP0.4, daemon `6850d81`, switch unset. Reading median `sig25` is 0.0000. Present p50 across the five stretches is 0.3–0.5 ms and p99 is 0.7–1.1 ms. The gate passed.
+
+HP3.7, daemon `2d8fbeb`. The quiet reading with the switch on did not get cheaper than the unset control: OCR median 3366 ms against 2899, 13.6 passes per minute against 15.4, 23 of 23 passes `full=1`, five holds. The video stretch, 85.3 s, switch on, ran 137 whole-frame passes, 96.4 per minute, one hold, OCR median 448 ms, `sig_any` median 0.9730.
+
+P6 kept the field across an unsampled tick (`c6a6a78`). HP6.5 is one quiet reading after that repair, 120.3 s, switch on. The reason-reading row is the same day, 108.5 s, on the build that still cleared the field.
+
+| | OCR median ms | OCR p95 ms | Passes per minute | full=1 | OCR ms per minute | sig25 median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reason reading | 2288 | 2514 | 18.8 | 34/34 | 44253 | 0.0000 |
+| HP3.7 switch on | 3366 | 3376 | 13.6 | 23/23 | 45856 | 0.0000 |
+| HP6.5 | 143 | 1626 | 5.0 | 3/10 | 2932 | 0.0000 |
+
+The 143 ms median is the crop. The three whole-frame passes on that page are 1626–1632 ms. Holds ran between them. Present p50 is 0.2 ms and p99 is 0.7 ms.
+
+Word recall against a second full-page read of the same pixels was not counted. The 0.98 target is open. This one reading is 2932 ms of Tesseract per minute, against 44253 on the reason-reading slice. The 3× target is for the session set, and HP3.7's five stretches did not meet it. A few hours of ordinary use were not recorded. `PRESENCE_SCREEN_REGIONS` stays off.
+
+Picture regions are HP4.5 in the same record. They do not feed Tesseract. The still picture produced no stable region.
 
 **Procedure**
 1. **Before:** with P0 in place and the whole-frame path still the default, record a baseline over the same recorded sessions used for acceptance (reading, coding, browsing, scrolling, video, plus a few hours of ordinary use). Save the raw logs and the session list.
