@@ -14,7 +14,7 @@ The appearance atlas cannot supply the crop. `TILE` is 64. The atlas is 16 by 2 
 - `daemon/shaders/screen_heat.comp` from the glyph weight through the four stores. The heat formula stays.
 - `daemon/src/avatar/appearance.rs` `TILE`, `ATLAS_W`, `ATLAS_H`. That atlas stays the body's.
 - `docs/plans/complete/cpu_skin_and_heat.md` and `avatar_pose_cost.md`. The skip in the first note did not ship. The GPU expand in the second note did. P5's rectangle sample stays out of `tick_avatar`.
-- `docs/architecture.md` ingress, and `docs/situated-presence.md` on the screen-text worker. Both still describe the whole-frame sampler, which is what the code does until P3.
+- `docs/architecture.md` ingress, and `docs/situated-presence.md` on the screen-text worker. Both name the regional sampler. The default remains the whole-frame `--psm 3` pass.
 
 ## Rules every ticket inherits
 
@@ -32,12 +32,12 @@ These stay as written there: no new `queryScreenText` key, no new MCP tool, `spa
 | Ticket | What lands | Commit title |
 | --- | --- | --- |
 | P4 | The discarded terms, and still rectangles from them. No pixels copied. | `heat: propose a still picture from terms the shader discards` |
-| P5 | A crop and a cache, ready for an encoder. No model. | `pictures: crop a stable region when an encoder is installed` |
+| P5 | A full frame on the change clock, ready for a local detector. No weights. The picture-seed proposer is not the input. | `pictures: detect on a full frame when the screen changes` |
 | HD1 | The concept stops describing P0–P3 as the SSBO work. | `doc: point the heat concept at the tickets that replaced it` |
 | HD2 | Living docs name the regional sampler, once it exists. | `doc: describe the regional sampler once the switch exists` |
 | V1 | Count crop checks that disagree with the book. The check stays. | `locate: log when the crop disagrees with the book` |
 
-P4 starts after P1 has landed, and after the HP0.4 present baseline is on disk. The extra store sits in the same dispatch P0 measures, so a log taken after P4 cannot be the before column. P4 does not wait for P2 or P3. P5 starts only after HP4.5's video stretch stays at `stable=0` and the still-picture stretch has a stable region. HD1 can land at any time. HD2 waits for the P3 commit. V1 can land at any time, and it does not wait for P3.
+P4 starts after P1 has landed, and after the HP0.4 present baseline is on disk. The extra store sits in the same dispatch P0 measures, so a log taken after P4 cannot be the before column. P4 does not wait for P2 or P3. P5 does not wait for a stable picture region. HP4.5 showed the hand rule does not find one, and the detector takes the whole frame. HD1 can land at any time. HD2 waits for the P3 commit. V1 can land at any time, and it does not wait for P3.
 
 ---
 
@@ -110,55 +110,56 @@ HP4.1–HP4.4, HP4.6, and HP4.7 pass, P1 is on `master`, and the HP0.4 present b
 
 ---
 
-## P5 — Crop a stable region when an encoder is installed
+## P5 — Detect on a full frame when the screen changes
 
 ### Goal
 
-When a stable proposal's key changes, sample that rectangle into a host-visible buffer and hand it to an encoder trait, with a cache in front of the call. This commit does not choose a model. With no encoder installed, the switch logs that and reads nothing back.
+When the paired heat field says the screen changed, sample the whole frame and hand it to a detector trait. The last detections stay until the next change. A picture does not have to sit still before it is detected. The picture-seed proposer is not the input. This commit does not choose weights. With no detector installed, the switch logs that and reads nothing back.
 
 ### Decisions that bind
 
-1. **The trait is the seam.** `encode(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<Vec<f32>, PictureError>`. Tests install a double. Production constructs no encoder. `PRESENCE_PICTURE_ENCODER=1` with nothing installed logs once `[pictures] encoder is not available` and does not sample the desktop. `encoder_choice(value)` is true only for `Some("1")`. Tests pass the string. The switch implies the proposer: an encode pass with pictures off does nothing.
+1. **The trait is the seam.** `detect(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<Vec<Detection>, VisionError>`. A detection is a screen rectangle, a class name, and a score. Tests install a double. Production constructs no detector. `PRESENCE_VISION=1` with nothing installed logs once `[vision] detector is not available` and does not sample the desktop. `vision_choice(value)` is true only for `Some("1")`. Tests pass the string. `PRESENCE_PICTURES` is not this switch.
 
-2. **The crop samples the desktop view the heat dispatch already sampled.** A small compute pass writes the rectangle into a host-visible buffer. It is submitted so `gpu.draw` returns without waiting for it. The desktop image's usage flags stay `TRANSFER_DST | SAMPLED`. The dmabuf is not mapped. The appearance atlas is not a source and not a destination. A rectangle larger than `MAX_CROP_W` 640 by `MAX_CROP_H` 480 is scaled uniformly to fit, the log says `scaled=1`, and the record keeps the screen rectangle.
+2. **The change clock is the trigger.** A clean pair does not call `detect`. The detections already in the slot stay. A first field, or a pair whose diff is not clean, samples the frame. There is no five-frame still gate. Stillness of the picture is not the requirement. The permanence is the last representation, kept until the screen changes.
 
-3. **One crop at a time, two buffers, latest wins.** A proposal that arrives while a crop is in flight is skipped and logs `[pictures] encode skipped: busy`. A third outstanding proposal drops and logs `dropped=1`. The overlay is not stalled. Hide clears the buffers, the cache, and the slot.
+3. **The sample is the whole desktop view the heat dispatch already sampled.** A small compute pass writes it into a host-visible buffer. It is submitted so `gpu.draw` returns without waiting for it. The desktop image's usage flags stay `TRANSFER_DST | SAMPLED`. The dmabuf is not mapped. The appearance atlas is not a source and not a destination. The longer side is scaled to 640 when the frame is larger, the log says `scaled=1`, and each box on the slot is in screen pixels. No seed rectangle is cropped.
 
-4. **The cache key is the P4 key.** A hit does not call `encode`. The cache holds 32 entries and drops the oldest. The vector's dimension is whatever the encoder returned. The double in tests returns four floats.
+4. **One pass at a time, two buffers, latest wins.** A change that arrives while a pass is in flight is skipped and logs `[vision] detect skipped: busy`. The overlay is not stalled. Hide clears the buffers and the slot.
 
-5. **The slot is in-process, newest wins.** `PictureRegions` carries `sampled_ns`, `ttl_ms` of 8000, and the regions, each with its screen rect, key, vector, and `sampled_ns`. Field names in any later serialization are `sampledNs` and `ttlMs`, matching `stage.rs`. This commit does not write `stage.sock`, does not add a `queryScreenText` key, and does not add an MCP tool. Hide clears the slot. A vector older than 8 s is dropped on read.
+5. **The picture-seed proposer is removed.** `picture_seed`, `picture_regions`, `note_pictures`, and the terms buffer go in this commit. The shader still computes `text`, `color`, and `edge` for the heat blend. Placement still reads `grid.heat` only. OCR still reads the cell field. `PRESENCE_PICTURES` is no longer read. The HP4 picture tests leave with the proposer. The heat tests and the OCR tests stay.
 
-6. **Pixels stay in the crop buffer.** They are not written to disk, not put in the log, and not sent on a socket. The log line is:
+6. **The slot is in-process, newest wins.** It carries `sampled_ns`, `ttl_ms` of 8000, and the detections. Field names in any later serialization are `sampledNs` and `ttlMs`, matching `stage.rs`. This commit does not write `stage.sock`, does not add a `queryScreenText` key, and does not add an MCP tool. Hide clears the slot. A detection older than 8 s is dropped on read.
+
+7. **Pixels stay in the sample buffer.** They are not written to disk, not put in the log, and not sent on a socket. Class names stay in the slot. The log line is:
 
    ```
-   [pictures] encode key={hex8} ms={ms} hit={0|1} bytes={n} dim={d} scaled={0|1}
+   [vision] detect ms={ms} boxes={n} scaled={0|1} held={0|1}
    ```
 
-   `key` is the first eight hex digits. `bytes` is the crop buffer. `ms` is the encode call, 0 on a hit.
-
-7. **Do not start when HP4.5 failed.** A video stretch with any `stable` greater than 0, or a still-picture stretch with no stable region, means the crop would run on the wrong rectangles. Stop and report.
+   `held=1` is a clean pair that kept the last boxes and did not sample. `ms` is the detect call, 0 when held.
 
 ### Acceptance
 
-- **HP5.1** The test double encodes a stable miss once. The same key a second time does not call it, and the log would say `hit=1`. A changed key calls it again. The 33rd distinct key drops the oldest.
-- **HP5.2** `encoder_choice` is true only for `"1"`. With the switch on and no encoder installed, the log is `[pictures] encoder is not available` and the desktop is not sampled. A busy crop logs `encode skipped: busy` and does not block. Hide leaves the slot empty.
-- **HP5.3** A crop larger than 640×480 reports `scaled=1` and a buffer inside that limit. The screen rect on the slot is the unscaled one. `ttl_ms` is 8000.
-- **HP5.4** `stage.rs` still has no picture field. `screen_text.rs` has no diff. `queryScreenText` gains no key. `node --test test/pageFrame.test.ts` passes. The daemon suite is run as in HP4.7, and the viseme failure remains the only failure.
-- **HP5.5** Appended to `docs/plans/heat_session_record.md`: present p50 with the encoder switch off and with a test double on, beside the HP0.4 and HP4.5 numbers. Encode milliseconds are recorded for the double only. The raw log stays out of git. A real model's row waits until a later ticket names the model.
+- **HP5.1** The test double is called on a changed field and returns the double's boxes. A following clean pair does not call it, and the same boxes remain. `held=1` on that pair.
+- **HP5.2** `vision_choice` is true only for `"1"`. With the switch on and no detector installed, the log is `[vision] detector is not available` and the desktop is not sampled. A busy pass logs `detect skipped: busy` and does not block. Hide leaves the slot empty.
+- **HP5.3** A frame whose longer side is over 640 reports `scaled=1` and a buffer within that limit. The boxes on the slot are in screen pixels. `ttl_ms` is 8000.
+- **HP5.4** `picture_seed` and the terms buffer are gone. Placement still reads `grid.heat` only. `stage.rs` has no picture field and no vision field. `screen_text.rs` has no diff. `queryScreenText` gains no key. `node --test test/pageFrame.test.ts` passes. The daemon suite is run as in HP4.7, and the viseme failure remains the only failure.
+- **HP5.5** Appended to `docs/plans/heat_session_record.md`: present p50 with the vision switch off and with a test double on, beside the HP0.4 and HP4.5 numbers. Detect milliseconds are recorded for the double only. The raw log stays out of git. A real model's row waits until a later ticket names the weights.
 
 ### Out of scope
 
 | Left out | Why |
 | --- | --- |
-| Naming a model, vendoring weights, dlopening a library | No encoder is in the tree. A later ticket names one and fills the HP5.5 model row. |
-| Publishing on `stage.sock` or adding an MCP tool | The ACE line is heat, marks, seat, aim, and the mouth. Nothing reads a picture vector. |
-| Putting the crop inside `gpu.draw` | Present p50 is the check that this stayed off that timeline. |
-| Vulkan OCR, section 9 of the concept | The crop buffer is the kind of read that spike would reuse. The spike stays a separate plan. |
-| Starting P5 when HP4.5's video stretch proposed a stable region | The stability gate would be feeding the crop. |
+| Naming weights, vendoring a model, dlopening a library | No detector is in the tree. A later ticket names one and fills the HP5.5 model row. |
+| Publishing on `stage.sock` or adding an MCP tool | Nothing reads a detection yet. |
+| Putting the sample inside `gpu.draw` | Present p50 is the check that this stayed off that timeline. |
+| Retuning `COLOR_MIN`, `EDGE_MIN`, or the 60% fill | Those leave with the proposer. They are not loosened into a finder. |
+| Changing the OCR hold, the regions, or placement | The change clock and the avatar heat stay. |
+| Vulkan OCR, section 9 of the concept | The sample buffer is the kind of read that spike would reuse. The spike stays a separate plan. |
 
 ### Done when
 
-HP5.1–HP5.4 pass, and HP4.5 allowed the start. Commit titled `pictures: crop a stable region when an encoder is installed`. Both switches stay off unless the operator sets them. HP5.5 is the note. Choosing a model is not this commit.
+HP5.1–HP5.4 pass. Commit titled `pictures: detect on a full frame when the screen changes`. The switch stays off unless the operator sets it. HP5.5 is the note. Choosing weights is not this commit. HP4.5's stable-region gate does not apply. The input is the whole frame.
 
 ---
 
@@ -281,6 +282,18 @@ VB1.1–VB1.3 and the page-frame test in VB1.4 pass. Commit titled `locate: log 
 
 ---
 
+## The change clock is the permanence
+
+Written 2026-12-24, after the picture stretches. No model is installed. P5 is the full-frame ticket that follows from this. It is not started.
+
+The paired heat field is a change clock. Two stored grids, a diff, and a key that holds while the signature holds. A still screen keeps the last answer: OCR holds, and a picture key stays put until its cells move. That is the object permanence this daemon already has. It is the decision to not repeat work on a screen that is the same screen. HP6.5 is the OCR evidence. A quiet reading held between two 30 s full reads, then cropped the edit, and Tesseract time fell from 44253 ms per minute on the reason-reading slice to 2932 ms per minute.
+
+A local vision model does not inherit the rectangle cull. The hand rule was the classifier that decided which rectangle a deferred encoder would be allowed to see: glyph score under 0.20, chroma spread at least 0.25 or a coarse edge at least 0.50, a box of at least 160×120 that is 60% seed, still for five fields. The 60% cut is there to drop a window frame. Three real pictures produced no region. A fullscreen Golden Gate outline sat at 77 seeds. The Course of Empire canvas in `/tmp/heat-65-pictures.log` sat at 53. The smaller pastoral scene in `/tmp/heat-65-picture-small.log` sat at 42, about 30 above the text page around it. Busy paint looks like type to the glyph score. Soft paint clears neither texture bar. The rule is quiet on a page of text, and it does not find a painting.
+
+ROI culling is the Tesseract saving, and the saving for a later CPU process with that same shape: a crop is cheaper than a page, and a hold is cheaper than either. A full-frame vision pass on the GPU does not get that saving. The model wants the frame, and a sparse outline throws away the context a detector uses. Once the frame is scaled to a fixed input, cutting it down to the seed cells does little for the forward pass. The change clock still decides when the pass runs. A still screen keeps the last boxes. A move, a scroll, or a video starts another full frame. The key stops moving when the screen settles, and the model stops with it.
+
+P5 is that GPU path. Full frame in, boxes and class names out, on change, nothing shipped off the machine. It rides the change clock. The last detections stay until the next change. A picture does not have to sit still to be detected. It does not replace the paired field, the hold, or the OCR regions. The picture-seed thresholds are not a gate for V1, HD1, or HD2, and they are not loosened. The proposer is removed when P5 lands, because it is not the input. No weights are chosen in that commit. P5 is not started.
+
 ## Looked at, and not a ticket
 
 **A shared budget scheduler** (concept section 6). Placement already runs inside the present tick, and the seat search is the small one next to the splat upload. The OCR thread already has `MIN_GAP`. P5 skips a picture pass that is still busy and says so. A scheduler that ranks placement, OCR, and pictures waits until a log shows two of those missing a budget they were given. No such budget exists.
@@ -289,7 +302,7 @@ VB1.1–VB1.3 and the page-frame test in VB1.4 pass. Commit titled `locate: log 
 
 **Locate's second Tesseract** is ticket V1 above. The count is the measurement. The crop check stays until that note exists.
 
-**The frontier stays on the citation text.** `docs/frontier_token_savings.md` counts a 100-word glass message at about 900 tokens and a 457-word message at about 4,000, and a 1920×1080 frame at about 1,100 or about 2,800 depending on the tiling rule. No ticket in this file, and none in `heat_shared_impl.md`, adds a glass reading, a crop, or a picture vector to an MCP tool, to `queryScreenText`, or to `stage.sock`. P3 holds `seq` so a quiet page does not look like a new reading to a local poller. P5 keeps the crop and the vector in the daemon. That is the point of doing the work here.
+**The frontier stays on the citation text.** `docs/frontier_token_savings.md` counts a 100-word glass message at about 900 tokens and a 457-word message at about 4,000, and a 1920×1080 frame at about 1,100 or about 2,800 depending on the tiling rule. No ticket in this file, and none in `heat_shared_impl.md`, adds a glass reading, a crop, or a detection to an MCP tool, to `queryScreenText`, or to `stage.sock`. P3 holds `seq` so a quiet page does not look like a new reading to a local poller. P5 keeps the frame sample and the boxes in the daemon. That is the point of doing the work here.
 
 **The present loop already skips a heat dispatch** when `pending_update` is false. `engine_frame` can still advance on the interval. P1 publishes `None` for that gap so the sampler does not trust a stale field. No second skip.
 
