@@ -2,7 +2,7 @@
 
 The measured results of the heat tickets. Each section is appended after a session on this machine, from the script named in that section, with the date, the commit the daemon was built from, and how long each stretch ran.
 
-HP0.4, HP3.7, HP4.5, and HP6.5 have been run. The other sections have not.
+HP0.4, HP3.7, HP4.5, and HP6.5 have been run. The other sections have not. The epic verdict is [`complete/heat-epic-done.md`](complete/heat-epic-done.md).
 
 The raw daemon log stays out of the repo. A full log can carry whatever else the process printed during the stretch. The committed record is the script's block and the verdict, not the log. Screen words are not copied into this file.
 
@@ -341,14 +341,14 @@ Tesseract time on this reading is 2932 ms per minute of the frame span. The reas
 
 Word recall against a full-frame pass on the same pixels was not counted. The 0.98 target is untouched. The switch stays off. This record does not make `PRESENCE_SCREEN_REGIONS` the default. Present p50 is 0.2 ms and p99 is 0.7 ms, beside the HP0.4 band of p50 0.3–0.5 ms and p99 0.7–1.1 ms.
 
-## HP5.5 — crop beside the present loop
+## HP5.5 — detect beside the present loop
 
 Not run.
 
-Present p50 with `PRESENCE_PICTURE_ENCODER` off, and with the test double on. Encode milliseconds are for the double only. A named model's row is added when a later ticket names the model.
+Present p50 with `PRESENCE_VISION` off, and with the test double on. Detect milliseconds are for the double only. A named model's row is added when a later ticket names the weights.
 
 ## VB1 — book against the crop
 
 Not run.
 
-Counts from `scripts/verify_book.py`: `n`, `agree`, `next_line`, `missing`, `ocr_failed`. A second section is added if the count is repeated after P3. Neither section turns the crop check off.
+The counter landed in `ee97f34`. A book hit that reaches `verifyBox` logs `[locate] verify book=1 result=agree|next_line|missing|ocr_failed` on the locate process's stderr. `scripts/verify_book.py` prints `n`, `agree`, `next_line`, `missing`, and `ocr_failed`. The 30 s full read stays on the daemon log as `reason=due_30s`. That line names the clock and the new word count. It does not list which words changed. A second section is added if the count is repeated. Neither section turns the crop check off.
