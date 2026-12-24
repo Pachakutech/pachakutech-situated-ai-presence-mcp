@@ -2,7 +2,7 @@
 
 The measured results of the heat tickets. Each section is appended after a session on this machine, from the script named in that section, with the date, the commit the daemon was built from, and how long each stretch ran.
 
-HP0.4, HP3.7, and HP4.5 have been run. The other sections have not.
+HP0.4, HP3.7, HP4.5, and HP6.5 have been run. The other sections have not.
 
 The raw daemon log stays out of the repo. A full log can carry whatever else the process printed during the stretch. The committed record is the script's block and the verdict, not the log. Screen words are not copied into this file.
 
@@ -277,6 +277,69 @@ present n=121 p50_ms=0.3 p99_ms=0.7
 Reading logged `stable=1` on two lines, so that clause is not met. The still picture logged no region, so it has no stable region and that clause is not met. The video logged no line with `stable` greater than 0, so that clause is met. Present p50 is 0.3 ms and p99 is 0.7 ms on all three stretches, beside the HP0.4 baseline of p50 0.3–0.5 ms and p99 0.7–1.1 ms.
 
 P5 does not start. A still-picture stretch with no stable region means the crop would run on the wrong rectangles. The constants stay where P4 put them.
+
+## HP6.5 — the field stays across a quiet reading
+
+Run on 2026-12-23. Daemon commit `c6a6a78` (`heat: keep the field when this tick did not sample`). The release binary was staged at 21:30 and is identical to `daemon/target/release/presence-daemon`. `PRESENCE_SCREEN_REGIONS=1`. `PRESENCE_PICTURES` was unset. The raw log stayed in `/tmp/heat-65-reading.log` and is not in this repo. The `heat-37*` and `heat-hp45*` files were left in place.
+
+Duration is the span of `[heat]` `frame` values divided by 10. `[present]` writes one line a second. That count is 89, against a 120.3 s frame span.
+
+`scripts/heat_baseline.py` produced the block. It does not read `[screen-text] regions` or `[screen-text] hold`, and it leaves `baseline=1` lines out of the signature medians. This slice has no `baseline=1` line. Passes per minute are the pass count divided by that duration. OCR milliseconds per minute are the sum of the pass `ms` values, divided by the same duration, times 60.
+
+The before is `/tmp/heat-37-reason-reading.log`, the same day, switch on, on the build that still cleared the field. HP3.7's switch-on reading is the earlier row, from `2d8fbeb`, before the reason token.
+
+### Reading, switch on — 120.3 s
+
+Frames 951–2154. Span 1203.
+
+```
+heat n=790
+sig_any median=0.0000 p95=0.0000
+sig25 median=0.0000 p95=0.0000
+sig100 median=0.0000 p95=0.0000
+motion25 median=0.0000 p95=0.0000
+ocr n=10 median_ms=143 p95_ms=1626
+present n=89 p50_ms=0.2 p99_ms=0.7
+```
+
+790 heat lines, all `baseline=0`. The reason-reading slice had 380 of 707 on `baseline=1`. Nine paired lines moved. Frame 953 is `sig_any=0.2801` `sig25=0.0409`. The other eight are at or under `sig25=0.0015`, and seven of those sit at the end of the slice.
+
+10 passes, 5.0 per minute. The pass `ms` values sum to 5878, which is 2932 ms per minute of the frame span. Holds 87. Regions lines 10. Fraction `full=1` is 3/10.
+
+```
+[screen-text] regions n=0 fraction=0.2006 full=1 reason=full age_ms=89 frame_gap=1
+[screen-text] regions n=0 fraction=1.0000 full=1 reason=due_30s age_ms=114 frame_gap=0
+[screen-text] regions n=0 fraction=1.0000 full=1 reason=due_30s age_ms=86 frame_gap=0
+[screen-text] regions n=1 fraction=0.0046 full=0 reason=crop age_ms=10 frame_gap=0
+[screen-text] regions n=1 fraction=0.0046 full=0 reason=crop age_ms=97 frame_gap=0
+[screen-text] regions n=1 fraction=0.0062 full=0 reason=crop age_ms=6 frame_gap=0
+[screen-text] regions n=1 fraction=0.0062 full=0 reason=crop age_ms=149 frame_gap=2
+[screen-text] regions n=1 fraction=0.0046 full=0 reason=crop age_ms=71 frame_gap=0
+[screen-text] regions n=1 fraction=0.0046 full=0 reason=crop age_ms=9 frame_gap=0
+[screen-text] regions n=1 fraction=0.0046 full=0 reason=crop age_ms=76 frame_gap=0
+```
+
+The three whole-frame passes took 1626, 1626, and 1632 ms and posted 300 words. The seven crops took 152, 143, 143, 136, 136, 149, and 135 ms. Their word counts are 301, 304, 302, 302, 302, 303, and 302. Engine frames are 954, 1356, 1752, then 2095 through 2143. The two quiet stretches logged holds until `pixel_age_ms` 29658 and 29655. The third reached 24653, and the crops started. Ages on the ten passes are 6–149 ms. The frame gap is 0, 1, or 2. The file has no `field_not_paired`, `no_field_found`, `shape`, `unmeasured`, `stale_age`, or `stale_frame`.
+
+Fraction 0.2006 is under the 0.40 cell share, so that whole frame is more than six rectangles or one rectangle covering at least 40% of the screen. Frame 953 is the heat line in this slice large enough to account for it.
+
+### Side by side
+
+The reason-reading row is 108.5 s, 34 passes, sum of pass `ms` 80025. The HP3.7 switch-on reading is 101.8 s and 23 of 23 `full=1`.
+
+| | OCR median ms | OCR p95 ms | Passes per minute | full=1 | OCR ms per minute | sig25 median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reason reading | 2288 | 2514 | 18.8 | 34/34 | 44253 | 0.0000 |
+| HP3.7 switch on | 3366 | 3376 | 13.6 | 23/23 | 45856 | 0.0000 |
+| HP6.5 | 143 | 1626 | 5.0 | 3/10 | 2932 | 0.0000 |
+
+### Verdict
+
+The published field stayed paired for the whole slice. Holds ran between the passes. The 30 s clock fired twice. The edits at the end cropped, each pass one rectangle. The opening `field_not_paired` read is outside this slice: frame 951 is already `baseline=0`. The first pass inside the slice is `reason=full` from the move at frame 953.
+
+Tesseract time on this reading is 2932 ms per minute of the frame span. The reason-reading slice was 44253 ms per minute. Passes per minute went from 18.8 to 5.0. The median of 143 ms is the crop. The three whole-frame passes are 1626–1632 ms on a page that posted 300 words. The reason-reading page posted 381 and then 398.
+
+Word recall against a full-frame pass on the same pixels was not counted. The 0.98 target is untouched. The switch stays off. This record does not make `PRESENCE_SCREEN_REGIONS` the default. Present p50 is 0.2 ms and p99 is 0.7 ms, beside the HP0.4 band of p50 0.3–0.5 ms and p99 0.7–1.1 ms.
 
 ## HP5.5 — crop beside the present loop
 
