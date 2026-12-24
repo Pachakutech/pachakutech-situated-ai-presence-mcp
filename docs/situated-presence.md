@@ -225,7 +225,10 @@ message, two hits, or a failed crop continues with the screenshot of the
 window. `screen-text` prints the message. The words stay in the process
 for about eight seconds, and the book is cleared when the session is
 hidden. A tour reads the words whose centers sit inside the latched
-viewer. The sampler itself still runs on the whole output.
+viewer. The sampler itself still runs on the whole output. A clean frame
+can skip Tesseract when `PRESENCE_SCREEN_REGIONS=1`; crops of dirty
+rectangles use `--psm 6`, and the default is the whole-frame `--psm 3`
+pass.
 
 ### Annotating the reply
 

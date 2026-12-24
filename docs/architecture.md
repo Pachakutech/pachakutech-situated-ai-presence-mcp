@@ -185,7 +185,10 @@ lock, screensaver, or sleep.
   shared-memory screencopy when it is free, runs `tesseract --psm 3 tsv`
   on the whole frame, and posts one message: the columns `text`, `x`,
   `y`, `w`, `h`, and `conf`, every word from that single capture. A crop
-  of a box stays on page-segmentation mode 6. The present thread does
+  of a box stays on page-segmentation mode 6. A clean frame can skip
+  Tesseract when `PRESENCE_SCREEN_REGIONS=1`; crops of dirty rectangles
+  use `--psm 6`, and the default is the whole-frame `--psm 3` pass. The
+  present thread does
   not wait, and it does not read the imported dma-buf. The message is
   offered for eight seconds after it is posted. The disc is painted flat
   grey in the copy, so the body is not indexed. The book is cleared when
