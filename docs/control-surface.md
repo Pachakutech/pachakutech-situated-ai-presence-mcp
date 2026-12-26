@@ -118,7 +118,10 @@ compass belongs to this MakeHuman skeleton, and the ACE biped's joint
 names are a different list. The 181 skin matrices stay in
 `prepare_skin` and on the expand path above.
 
-The peer is `omniverse/presence-stage/snapshot.py`. It keeps the newest
+The peer is `omniverse/presence-stage/snapshot.py`. Importing a
+character is `PRESENCE_ACE_USD` set to a USD file. Kit is the program
+that opens the stage. Which motions that file's graph performs is
+[`ace-avatar.md`](ace-avatar.md). The peer keeps the newest
 `PSTG` and the newest `PSTF` and moves a screen plane, the heat
 texture, up to three mark quads, `/World/LookAtTarget`, and
 `/World/Seat`. `PRESENCE_ACE_USD` payloads `/World/Avatar`. The daemon

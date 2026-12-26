@@ -13,6 +13,7 @@ The account of what that daemon actually does is [`docs/situated-presence.md`](d
 The processes and the sockets are [`docs/architecture.md`](docs/architecture.md).
 How an agent, person or browser starts a kb tour is [`docs/start_the_tour.md`](docs/start_the_tour.md).
 The overarching vision is [`docs/vision.md`](docs/vision.md).
+How an ACE character is chosen, and which motions its graph performs, is [`docs/ace-avatar.md`](docs/ace-avatar.md).
 The notes under `docs/plans/` are future and completed plans.
 
 ![Situated presence](docs/assets/nomind.jpg)
@@ -390,7 +391,9 @@ Omniverse is a reader, not a second capture. `PRESENCE_STAGE=1` or
 marks, the seat, the aim box, and the mouth clip. The peer is
 `omniverse/presence-stage/snapshot.py`. The Gaussian on the layer shell
 stays the desktop body. The 181 joint matrices stay in the expand pass.
-Audio2Face, and a map onto an ACE skeleton, are later tickets. The
+Audio2Face, and a map onto an ACE skeleton, are later tickets. How
+the character file is chosen, and which motions that file's graph
+performs, is [`docs/ace-avatar.md`](docs/ace-avatar.md). The
 concept is [`docs/plans/ace_omni.md`](docs/plans/ace_omni.md). The
 tickets are [`docs/plans/stage_for_ace.md`](docs/plans/stage_for_ace.md).
 The lines are in [`docs/control-surface.md`](docs/control-surface.md).

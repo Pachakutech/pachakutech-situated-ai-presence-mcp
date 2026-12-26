@@ -51,6 +51,26 @@ A reader thread connects to `PRESENCE_STAGE_SOCKET` when that variable is non-em
 
 `apply(mailbox)` does no socket I/O. Under Kit it runs once per update, inside one USD change block, and the update event supplies `dt`. The same tick payloads `/World/Avatar` and, when the operator named a SkelRoot, writes the two graph scalars. A missing `dt` does not step the springs. A `hidden` snapshot, a snapshot whose `sampledNs` is older than `ttlMs` against `time.monotonic_ns()`, and a disconnect all clear the texture, hide the three mark quads, return the seat and the look-at prim to the origin, and store jaw 0 and talking false. The subtraction uses `CLOCK_MONOTONIC`, which is what CPython reads on Linux. A datagram whose magic is neither `PSTG` nor `PSTF`, or whose version is not 1, is skipped with one log line. A decode error leaves the previous mailbox entry in place. `PSTF` does not change the heat texture.
 
+## Import an avatar
+
+There is no Kit application in this repository. Kit is the program you install and open this stage in. The import is a file path. Which motions that file's graph performs is [`docs/ace-avatar.md`](../../docs/ace-avatar.md).
+
+`PRESENCE_ACE_USD` is the absolute path of a USD file (`.usd`, `.usda`, or `.usdc`). On each apply the peer sets that path as the only payload of `/World/Avatar`. The mesh stays in the file you named. The peer does not copy it into `stage.usda`, does not retarget joints, and does not turn a Z-up asset onto this stage. This stage and the ACE rig are Y up, X to the avatar's left, Z forward. A Z-up file is corrected before the variable is set.
+
+Unset, empty, or not a file: the payload list stays empty, the plane and the markers still move, and a missing file logs once. The daemon never reads the variable. The Gaussian on the layer shell is unchanged.
+
+NVIDIA's public ACE repository is NIM samples, an Unreal sample, and the Maya and Unreal Audio2Face plugins. It does not ship a USD body. Claire, Mark, and James are Audio2Face face models. The ACE customization guide starts from a template scene opened in USD Composer, which is a longer path than this payload. No open-avatar repository is wired in here.
+
+In the environment that launches Kit:
+
+```text
+export PRESENCE_ACE_USD=/absolute/path/to/character.usd
+```
+
+Then follow Run, below. Optional, and only in Play: `PRESENCE_ACE_SKEL` is the SkelRoot path, `PRESENCE_ACE_VAR_TALKING` and `PRESENCE_ACE_VAR_JAW` are the bare graph variable names.
+
+On a machine without Kit, the same rule is what `python3 omniverse/presence-stage/test_snapshot.py Ao5Avatar` checks. A path that is a file becomes the payload list. A missing path logs once. An unset variable leaves `/World/Avatar` empty while `LookAtTarget` still moves.
+
 ## Run
 
 Open `stage.usda` in Kit, then in the Script Editor:
