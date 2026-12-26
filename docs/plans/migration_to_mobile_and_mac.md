@@ -2,6 +2,8 @@
 
 5 December 2026. Not started. An exploration beside [`greet_the_jetsons.md`](greet_the_jetsons.md). The Jetson tickets stay as they are. This note does not stage a binary, does not change `package.json` `"cpu"`, and does not add a compositor trait to G0.
 
+26 December 2026. The test order is [`../plugin-roadmap.md`](../plugin-roadmap.md). Andrew can test a Mac, Android, and iOS, and he will target a Mac first. He expects the Mac port to be tractable and the Android and iOS ports easier than the distance below. This note stays the list of what those ports still name.
+
 ## The question
 
 G1 chooses the bundled daemon from Node's arch alone:

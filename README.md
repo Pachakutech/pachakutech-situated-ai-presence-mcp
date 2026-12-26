@@ -398,7 +398,7 @@ concept is [`docs/plans/ace_omni.md`](docs/plans/ace_omni.md). The
 tickets are [`docs/plans/stage_for_ace.md`](docs/plans/stage_for_ace.md).
 The lines are in [`docs/control-surface.md`](docs/control-surface.md).
 
-### Other seats
+### Other platforms
 
 GNOME and KDE speak different capture and overlay protocols. A portal
 capture and another overlay would be a new ticket. Nothing in the tree
@@ -406,7 +406,9 @@ binds them.
 
 A phone does not grow this daemon. The desktop bridge is native
 messaging between a browser extension and a host on this machine. That
-channel is not the one a phone has.
+channel is not the one a phone has. Where a presence can stand, which
+platforms are available, and the Mac-first order of the ports, is
+[`docs/plugin-roadmap.md`](docs/plugin-roadmap.md).
 
 ## Where the process sits
 

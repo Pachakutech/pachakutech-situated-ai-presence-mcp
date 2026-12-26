@@ -2,6 +2,8 @@
 
 An npm install speaks only when the person who starts the daemon has already installed a voice and pointed at it. The avatar does not work that way. The host session cannot be made to work that way. Speech is a third case, and the voice, Rhubarb, and Piper are three different artifacts inside it. This plan keeps those apart. Not started.
 
+Jenny is a debug stand-in. Mac, iOS, and Android speak with the platform library, and a jaw that moves for the length of the utterance is enough on those platforms. That bar is [`../plugin-roadmap.md`](../plugin-roadmap.md). This plan still packages the debug pair for the Linux desktop.
+
 ## Three buckets
 
 **Avatar files** already ship. `scripts/stage-daemon.mjs` copies `avatar_manifest.json`, the rigged GLB, and the splatbind into `native/linux-x64/assets/` when the binary is staged. That copy is the install payload. On the machine that built the binary, `avatar_manifest()` uses the checkout `assets/` while that path exists, so an export does not have to be copied by hand. `PRESENCE_AVATAR_MANIFEST` still wins when it is set. After install, on a machine without the checkout, the copy beside the executable is what loads. A normal `npm install -g` needs no export for the figure to appear.
@@ -82,7 +84,7 @@ Attribution for this voice, if it ships: the README install section and a daemon
 
 ## Out of scope
 
-No second voice, no voice picker, no change to the jaw, the viseme map, or the cache key. No linking of Piper into the daemon. No shipping of the uv tool environment, and no shipping of Rhubarb's `tests/` or `extras/`. The host session stays outside the package. `PRESENCE_AUDIO_PLAYER` stays a PATH search; the players belong to the desktop session. Not started.
+No second voice, no voice picker, no change to the jaw, the viseme map, or the cache key. No linking of Piper into the daemon. No shipping of the uv tool environment, and no shipping of Rhubarb's `tests/` or `extras/`. The host session stays outside the package. `PRESENCE_AUDIO_PLAYER` stays a PATH search; the players belong to the desktop session. Mac, Android, and iOS speech libraries are the note in [`../plugin-roadmap.md`](../plugin-roadmap.md). Not started.
 
 ## Check
 
