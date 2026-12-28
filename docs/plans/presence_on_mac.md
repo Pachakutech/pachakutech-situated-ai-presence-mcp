@@ -1,6 +1,6 @@
 # Presence on a Mac
 
-27 December 2026. M0 and M1 are in the daemon tree and are not committed. M2 through M5 are not started. M0.2 and M1.1–M1.3 are still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
+27 December 2026. M0, M1, and M2 are in the daemon tree and are not committed. M3 through M5 are not started. M0.2, M1.1–M1.3, and M2.1–M2.2 are still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
 
 ## Goal
 
@@ -76,6 +76,8 @@ M1.1–M1.3 pass. Commit titled `mac: a click-through window for the disc`.
 ### Goal
 
 The reader and the heat sampler consume a frame ScreenCaptureKit wrote, in the shape the SHM path already uses.
+
+Status, 27 December 2026. The capture is in the daemon tree and is not committed. On this checkout, `cargo check --manifest-path daemon/Cargo.toml --offline` passed, and the `frame_slot` tests passed. M2.1 and M2.2 are still a check on his Mac. `mac_capture.rs` is `target_os = "macos"`, so this desk did not typecheck the ScreenCaptureKit writer.
 
 ### Decisions
 

@@ -8,6 +8,8 @@ mod overlay;
 mod overlay_gpu;
 mod mac_geom;
 #[cfg(target_os = "macos")]
+mod mac_capture;
+#[cfg(target_os = "macos")]
 mod mac_window;
 mod placement;
 mod screen_heat;

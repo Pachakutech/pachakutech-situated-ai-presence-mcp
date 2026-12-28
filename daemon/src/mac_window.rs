@@ -1,6 +1,6 @@
-//! M1 disc window. A non-activating panel, click-through except on a mark.
-//! MoltenVK presents the same swapchain the Linux layer uses. Screen capture
-//! and the system voice are later tickets.
+//! Disc window. A non-activating panel, click-through except on a mark.
+//! MoltenVK presents the same swapchain the Linux layer uses. ScreenCaptureKit
+//! fills the shared-memory frame. The system voice is a later ticket.
 
 use crate::avatar::AvatarActor;
 use crate::avatar_expand::AvatarExpand;
@@ -210,6 +210,13 @@ fn run() -> Result<(), Stop> {
     gpu.attach_splats(&vk, projected, projected_bytes)
         .map_err(|e| Stop::Line(format!("[overlay] splats: {e}")))?;
 
+    let frames = crate::actors::ingress::frame_slot::FrameSlot::new();
+    let mut frame_cursor = crate::actors::ingress::frame_slot::SlotCursor::new();
+    let (capturing, _capture) = crate::mac_capture::open(screen, geom.px_w, geom.px_h, frames.clone());
+    if capturing {
+        crate::screen_text::spawn_from_slot(text_memory.clone(), frames.clone(), gpu.heat_field_slot());
+    }
+
     send0::<()>(disc.panel, sel("orderFrontRegardless"));
 
     let mut placement = crate::placement::Placement::sized(left, top, side);
@@ -304,9 +311,14 @@ fn run() -> Result<(), Stop> {
                 .map_err(|e| Stop::Line(format!("[overlay] gpu: {e}")))?;
         }
 
+        let mut got = false;
+        if let Some(frame) = frames.poll(&mut frame_cursor) {
+            gpu.upload_screen(&frame);
+            got = true;
+        }
         let present_due = last_present.elapsed() >= PRESENT_INTERVAL;
         let sized = gpu.layer_extent().width == want as u32 && gpu.layer_extent().height == want as u32;
-        if sized && (avatar_due || present_due) {
+        if sized && (got || avatar_due || present_due) {
             let (bx, by) = seat;
             let rect = ns_frame(&geom, bx, by, want);
             if rect != placed_rect {
@@ -322,7 +334,7 @@ fn run() -> Result<(), Stop> {
             let started = Instant::now();
             gpu.draw(&vk, engine_frame).map_err(|e| Stop::Line(format!("[overlay] {e}")))?;
             note_present(&mut present_ms, &mut present_n, &mut present_i, &mut present_at, started.elapsed().as_secs_f32() * 1000.0);
-            if present_due {
+            if got || present_due {
                 gpu.note_heat_frame_advanced();
                 last_present = Instant::now();
                 text_memory.glass().frame.fetch_add(1, Ordering::Relaxed);
@@ -912,5 +924,5 @@ extern "C" {
     fn objc_msgSend_stret();
     fn objc_allocateClassPair(superclass: *mut c_void, name: *const i8, extra: usize) -> *mut c_void;
     fn objc_registerClassPair(cls: *mut c_void);
-    fn class_addMethod(cls: *mut c_void, name: *mut c_void, imp: *const (), types: *const u8) -> bool;
+    fn class_addMethod(cls: *mut c_void, name: *mut c_void, imp: *const (), types: *const i8) -> bool;
 }

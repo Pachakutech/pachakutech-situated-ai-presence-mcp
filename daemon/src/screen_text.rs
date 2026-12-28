@@ -20,7 +20,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+use crate::actors::ingress::frame_slot::{FrameSlot, SlotSource};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -883,6 +884,58 @@ pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>, fields: Arc<Cell
                 }
                 Step::Ocr(error) => {
                     eprintln!("[screen-text] {error}");
+                    thread::sleep(Duration::from_millis(400));
+                }
+            }
+        }
+    });
+}
+
+/// The Mac reader. Frames come from the shared slot ScreenCaptureKit fills.
+/// A closed slot ends the thread. A missing recognizer logs once.
+#[cfg(target_os = "macos")]
+pub fn spawn_from_slot(memory: Arc<TextMemory>, slot: Arc<FrameSlot>, fields: Arc<CellFieldSlot>) {
+    let regions = regions_choice(std::env::var("PRESENCE_SCREEN_REGIONS").ok().as_deref());
+    let _ = thread::Builder::new().name("screen-text".into()).spawn(move || {
+        let dir = std::env::temp_dir().join("presence-screen-text");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut source = SlotSource::new(slot);
+        let mut seq = 0u64;
+        let mut clock = SamplerClock::default();
+        let mut ocr_logged = false;
+        loop {
+            let step = service_pass(
+                regions,
+                &memory,
+                &fields,
+                &mut clock,
+                &mut seq,
+                Instant::now(),
+                crate::monotonic_ns(),
+                &mut source,
+                &dir,
+                &mut |frame, dir| ocr_frame(frame, dir),
+                &mut |frame, rect, dir| ocr_crop(frame, rect, dir),
+            );
+            match step {
+                Step::Gap { started } => {
+                    let spent = started.elapsed();
+                    if spent < MIN_GAP {
+                        thread::sleep(MIN_GAP - spent);
+                    }
+                }
+                Step::Miss => break,
+                Step::Source(error) => {
+                    if error != "capture closed" {
+                        eprintln!("[screen-text] {error}");
+                    }
+                    break;
+                }
+                Step::Ocr(error) => {
+                    if !ocr_logged {
+                        eprintln!("[screen-text] {error}");
+                        ocr_logged = true;
+                    }
                     thread::sleep(Duration::from_millis(400));
                 }
             }

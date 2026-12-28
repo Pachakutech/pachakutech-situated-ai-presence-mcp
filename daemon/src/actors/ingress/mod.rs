@@ -19,6 +19,9 @@ pub mod screen_wlr;
 pub mod webcam_dmabuf;
 #[cfg(target_os = "linux")]
 pub mod webcam_v4l2;
+/// Latest RGBA8 frame. The Mac capture thread publishes it; the reader and
+/// the heat sampler each take a copy. The Linux screencopy paths do not.
+pub mod frame_slot;
 
 use super::gpu_layout::{AnimatedSplatGpu, FLAG_ACTIVE, FLAG_TEXTURED_BILLBOARD};
 use std::collections::HashMap;
@@ -28,6 +31,7 @@ use std::os::fd::OwnedFd;
 /// Getting bytes into an actual Vulkan-visible texture (the atlas
 /// `texture_layer` indexes into) is a separate, not-yet-built step; this
 /// is the CPU-side shape that step would consume.
+#[derive(Clone)]
 pub struct IngressFrame {
     pub width: u32,
     pub height: u32,
