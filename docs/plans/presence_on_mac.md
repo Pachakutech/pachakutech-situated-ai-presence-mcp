@@ -1,6 +1,6 @@
 # Presence on a Mac
 
-26 December 2026. Not started. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
+26 December 2026. M0 is in the daemon tree and is not committed. M1 through M5 are not started. M0.2 is still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
 
 ## Goal
 
@@ -22,7 +22,7 @@ A Grok, Claude Code, or Codex session on the Mac starts `presence mcp` the way t
 
 7. **The agents are local.** `grok mcp add presence -- presence mcp`, and the Claude and Codex equivalents, are the door. The browser extension is the door for a model that stays in a tab. This plan does not port the extension.
 
-8. **The body does not change.** No retarget of the 181 locals. No folding of the rest pose. No new MCP tool. `package.json` stays `"os": ["linux"]` and `"cpu": ["x64"]` until M5's ritual is recorded. Doctor on `darwin` names the machine and does not exec `native/linux-x64/presence-daemon`. That refusal is PG7 in [`presence_as_a_plugin.md`](presence_as_a_plugin.md). This plan is the binary that comes after the refusal.
+8. **The body does not change, and the package name does not either.** No retarget of the 181 locals. No folding of the rest pose. No new MCP tool. `package.json` stays `"os": ["linux"]` and `"cpu": ["x64"]` until M5's ritual is recorded. Doctor on `darwin` names the machine and does not exec `native/linux-x64/presence-daemon`. That refusal is PG7 in [`presence_as_a_plugin.md`](presence_as_a_plugin.md). This plan is the binary that comes after the refusal. When it is published, it is the same npm package the Grok plugin already names. There is no Mac-only installer and no second marketplace.
 
 9. **Screen Recording is the permission the capture needs.** The first ScreenCaptureKit start prompts for it. A denial logs one line and the disc can still be drawn from the rest of the pipeline. The webcam is M4 and is not part of the ritual.
 
@@ -34,7 +34,11 @@ A Mac build does not open a Wayland socket and does not ioctl a V4L2 device.
 
 ### Decisions
 
-`wayland-client` and the V4L2 webcam path are `cfg(target_os = "linux")`. The `darwin` path has a window module that logs `mac: no display` when it cannot create the panel, and returns. `cargo check` on the Linux host still builds the Wayland daemon. The Mac check is `cargo check --target aarch64-apple-darwin` or `x86_64-apple-darwin` on a Mac, where the SDK exists. This Linux desk is not required to cross-compile.
+`wayland-client` and the V4L2 webcam path are `cfg(target_os = "linux")`. The Mac side of that split is `cfg(target_os = "macos")`. Rust's `target_os` for these machines is `macos`; the triple still ends in `apple-darwin`. A predicate of `target_os = "darwin"` matches nothing.
+
+The macos path has a window module that logs `mac: no display` when it cannot create the panel, and returns. `cargo check` on the Linux host still builds the Wayland daemon. The Mac check is `cargo check --target aarch64-apple-darwin` or `x86_64-apple-darwin` on a Mac, where the SDK exists. This Linux desk is not required to cross-compile.
+
+`StageHub::bind` is part of the same check. It calls `eventfd` and `accept4`, which the libc crate does not provide on macos, so the listen path is cfg'd with the Wayland code. The tickets do not port the stage socket. M0a, M0b, and M0c are [`presence_on_mac_m0.md`](presence_on_mac_m0.md).
 
 ### Acceptance
 
@@ -43,7 +47,7 @@ A Mac build does not open a Wayland socket and does not ioctl a V4L2 device.
 
 ### Done when
 
-M0.1 and M0.2 pass. Commit titled `mac: the daemon crate builds without Wayland`.
+M0a, M0b, and M0c have landed. M0.1 and M0.2 pass on M0c. That commit is titled `mac: the daemon crate builds without Wayland`. M0a and M0b carry their own titles in the ticket file.
 
 ## M1 — The disc window
 
@@ -144,7 +148,7 @@ M5.1–M5.3 pass. Commit titled `mac: publish the daemon after the ritual`.
 
 ## Order
 
-M0, then M1. M3 can land with M1, so the first thing he sees speaks. M2 before any claim that locate works on the Mac. M4 when a camera is wanted. M5 is the publish. None of these tickets vendor Jenny, port the browser extension, open a Metal renderer, or change the Linux glass.
+M0a, then M0b, then M0c, then M1. M3 can land with M1, so the first thing he sees speaks. M2 before any claim that locate works on the Mac. M4 when a camera is wanted. M5 is the publish. None of these tickets vendor Jenny, port the browser extension, open a Metal renderer, or change the Linux glass.
 
 ## Out of scope
 

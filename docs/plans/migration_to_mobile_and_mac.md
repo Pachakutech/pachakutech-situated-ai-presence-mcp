@@ -64,7 +64,7 @@ Apple Silicon is `darwin` and `arm64`. Intel is `darwin` and `x64`. Both fail G1
 
 The process model is the closer part. A user session, a filesystem socket, and a long-running daemon still fit. Tesseract still reads a frame that is bytes. Piper is already an external binary in the speech environment; a Mac build is that same arrangement, and the Linux `rhubarb` binary is not assumed to run.
 
-The glass is the far part. There is no Wayland on macOS. Capture is ScreenCaptureKit. The camera is AVFoundation. A borderless window holds the disc. The tickets are [`presence_on_mac.md`](presence_on_mac.md): the daemon stays the Rust process, MoltenVK runs the existing Vulkan shaders, and Flutter is not the host.
+The glass is the far part. There is no Wayland on macOS. Capture is ScreenCaptureKit. The camera is AVFoundation. A borderless window holds the disc. The tickets are [`presence_on_mac.md`](presence_on_mac.md): the daemon stays the Rust process, MoltenVK runs the existing Vulkan shaders, and Flutter is not the host. M0, the compile split, is in the daemon tree and ticketed in [`presence_on_mac_m0.md`](presence_on_mac_m0.md). It is not committed. M0.2 is still a check on his Mac. The cfg predicate on the Mac side is `target_os = "macos"`.
 
 ## What a later ticket names before it has a title
 

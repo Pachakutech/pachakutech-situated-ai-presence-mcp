@@ -11,9 +11,13 @@
 //!   Uses GBM-allocated dmabufs that the compositor copies frames into —
 //!   one GPU-to-GPU copy, no CPU readback.
 
+#[cfg(target_os = "linux")]
 pub mod screen_dmabuf;
+#[cfg(target_os = "linux")]
 pub mod screen_wlr;
+#[cfg(target_os = "linux")]
 pub mod webcam_dmabuf;
+#[cfg(target_os = "linux")]
 pub mod webcam_v4l2;
 
 use super::gpu_layout::{AnimatedSplatGpu, FLAG_ACTIVE, FLAG_TEXTURED_BILLBOARD};

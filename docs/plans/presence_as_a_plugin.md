@@ -1,6 +1,6 @@
 # Presence as a plugin
 
-Not started. Base is `master` at `dc9a7ae`, package `@pachakutech/presence-mcp` `0.9.4`. Updated 26 December 2026. The person installs the runtime. The plugin calls it, and prompts for that install when `presence` is missing. Once the runtime is installed, the server may start the daemon. The launch quotes a platform roadmap.
+Not started. Base is `master` at `dc9a7ae`, package `@pachakutech/presence-mcp` `0.9.4`. Updated 27 December 2026. The person installs the runtime from npm. The Grok plugin is the listing that calls it, and prompts for that install when `presence` is missing. Once the runtime is installed, the server may start the daemon. The launch quotes a platform roadmap. Linux and Mac share that one package. The Mac binary joins it after the ritual in [`presence_on_mac.md`](presence_on_mac.md).
 
 Grok loads a plugin as one folder: a skill, a `.mcp.json`, and an optional `plugin.json`. Install is `grok plugin marketplace add` and then `grok plugin install <name> --trust`. Until the folder is trusted, the skill and the server stay inactive. A marketplace copies files. It does not install Node, Vulkan, a Wayland compositor, Piper, or Rhubarb. The guide says a helper binary still has to be delivered separately.
 
@@ -36,7 +36,58 @@ A person installs the runtime once. The plugin calls that runtime. When `presenc
 
 11. **No new MCP surface.** Nineteen tools. `spawnPresence` gains no field. The agent still does not receive joints. The install prompt and the roadmap sentence are text in the skill and in a tool error. They are not a twentieth tool.
 
-12. **One install prompt.** When the presence tools are not connected, the model says this and stops: `Presence runtime is not installed. Install @pachakutech/presence-mcp, then start it with presence daemon start. Piper and Rhubarb are yours to supply: PRESENCE_PIPER_MODEL and PRESENCE_RHUBARB_BIN. For this platform, start with PRESENCE_SCREEN_TEXT=off unless you want the page reader. Which machines can run it is docs/plugin-roadmap.md.` The same words are what a tool error carries if a later door script answers in place of a missing bin. The model does not install the package and does not fetch a voice.
+12. **One install prompt.** When the presence tools are not connected, the model says this and stops: `Presence runtime is not installed. Install it with npm install -g @pachakutech/presence-mcp, then start it with presence daemon start. Piper and Rhubarb on this Linux desktop are yours to supply: PRESENCE_PIPER_MODEL and PRESENCE_RHUBARB_BIN. For this platform, start with PRESENCE_SCREEN_TEXT=off unless you want the page reader. Which machines can run it is docs/plugin-roadmap.md.` The same words are what a tool error carries if a later door script answers in place of a missing bin. The model does not run npm, and does not fetch a voice. When npm refuses the install because `os` or `cpu` does not include that machine, the model quotes the roadmap instead of offering a second package.
+
+13. **One program, two doors, no second distribution.** Grok's term is a plugin, delivered from a marketplace. The guide's line is: marketplaces distribute skills, commands, agents, hooks, and MCP server configurations, and they do not install a program onto a machine. ChatGPT's "plugin" and Perplexity's "connector" are this listing. There is no Grok term "connector" in the guide. The program is the npm package on both Linux and Mac. A Grok-scoped installer that fetches a different build per platform is not a second strategy, and this epic does not add one. Homebrew, a Mac App Store build, and a Grok-only tarball stay out.
+
+## How a person gets it
+
+The plugin folder is the same on every platform. It holds `plugin.json`, `.mcp.json`, and `skills/presence/SKILL.md`. It does not hold the daemon. `grok plugin install` copies that folder. `npm install -g @pachakutech/presence-mcp` is the install of the program, and npm's `os` and `cpu` fields choose whether that machine may install it. Today those fields are `linux` and `x64`, so a Mac `npm install` is refused, and the prompt points at the roadmap. After M5 in [`presence_on_mac.md`](presence_on_mac.md), the same package name gains `darwin` and the arch that passed the ritual, and the tarball contains `native/darwin-arm64` or `native/darwin-x64` beside `native/linux-x64`. One name, one registry. The binary inside is what differs.
+
+Two orders reach the same server. They must not both register it.
+
+| The person starts from | What they run | What they get |
+| --- | --- | --- |
+| Inside Grok | `grok plugin marketplace add` for this repository, then `grok plugin install pachakutech-presence --trust` | The skill and `.mcp.json`. The command is `presence mcp`. Until npm has put `presence` on `PATH`, the model repeats decision 12 and stops. |
+| The npm package | `npm install -g @pachakutech/presence-mcp`, then `presence setup grok` | `grok mcp add presence -- presence mcp`, and a copy of the skill in `~/.grok/skills/presence`. PG1.3 keeps this from adding a second server beside the plugin. |
+
+`presence setup claude` and `presence setup codex` stay the same post-install registration for those CLIs. They are not a third distribution. A helper script inside the plugin may print the npm command. It may not run npm, cargo, or a download. Node is already required, because `presence mcp` is the Node bin in that package. A machine without Node is outside this listing.
+
+### The install card
+
+This is the browser bridge's relationship, on Grok's door. The extension is installed apart from the runtime, shows the person what is missing, and does not install the daemon. The plugin does the same job in words. Grok adds it from this repository. The skill then tells the person what to install and gives the links. It does not run an installer. An automatic install is the wrong shape for two reasons the person already named: the terms under which Grok loads a plugin, and the Linux debug voice, where Piper and Rhubarb are programs the person supplies. The marketplace guide says the same thing in its own words: a marketplace does not install a program onto a machine.
+
+The card, in the skill, is these steps and these links:
+
+1. Install Node 18 or newer, if `node` is missing. Link the Node release page, `https://nodejs.org/`.
+2. `npm install -g @pachakutech/presence-mcp`. Link the package, `https://www.npmjs.com/package/@pachakutech/presence-mcp`, and the install section of `https://github.com/Pachakutech/pachakutech-situated-ai-presence-mcp`.
+3. On Linux, for the debug voice, the person supplies Piper and Rhubarb and exports `PRESENCE_PIPER_MODEL` and `PRESENCE_RHUBARB_BIN` before `presence daemon start`. Link `https://github.com/rhasspy/piper` and `https://github.com/DanielSWolf/rhubarb-lip-sync`. On a Mac the voice is `AVSpeechSynthesizer`, so those two links stay off that card.
+4. Which machines can run it: `docs/plugin-roadmap.md` in the repository. When npm refuses the platform, this is the page the model quotes.
+
+The model repeats the card and stops. It does not run npm, and it does not fetch a voice.
+
+### The other MCP directories
+
+One npm package serves these listings too. None of them host the daemon, and none of them get a second build. The official registry at `registry.modelcontextprotocol.io` stores a `server.json` that points at `https://registry.npmjs.org` and the package `@pachakutech/presence-mcp`. That is the same registry the GitHub MCP registry publishes into. A pull request to `modelcontextprotocol/servers` is a different list, the reference servers, and this project does not ask to join it.
+
+The record says the server is local stdio. The run line is `npx -y @pachakutech/presence-mcp mcp`, which is the package bin plus the `mcp` argument, or `presence mcp` after a global install. A `remotes` URL is the wrong shape: the body has to run on the person's machine, beside their display. `websiteUrl` points at the install section of the repository and at `docs/plugin-roadmap.md`, because the install is the npm package plus the runtime the card already names. The description says Linux x86_64 Wayland is the available platform, and names the roadmap for the rest. The publisher proves the namespace (`io.github.Pachakutech/...`, or `com.pachakutech/...` if the domain is proved) and proves they own the npm package. `mcp-publisher publish` is the submit. There is no fee on that registry.
+
+The directories that read that record, and the two that still want their own form:
+
+| Directory | What we send | What we do not do |
+| --- | --- | --- |
+| PulseMCP | Nothing, once the official record exists. They ingest it daily and process weekly. A week later, `hello@pulsemcp.com` can ask for a correction. | A separate package. Their submit page sends publishers to the official registry. |
+| Glama | The public GitHub URL, and a root `glama.json` whose `maintainers` are the GitHub accounts that may claim an organization repo. | Deploy Server. Glama would build the repo on its own machine and wrap stdio in a proxy. That process cannot see the person's display. |
+| mcp.so | The repository URL, through their submit form. | The paid skip-review. It is optional, and it is not the way in. |
+| Smithery | Nothing in this epic. Hosted URLs on `run.tools` and `server.smithery.ai` were switched off on 31 October 2026. What remains wants a remote URL or an MCPB bundle. | A hosted shim, and an MCPB bundle. Both would be a second artifact. |
+
+The words that get the listing found are the `server.json` description, the README install section, and the roadmap. Those are what a directory grades and what its search reads. Writing that record, then linking it from the README and from the Grok marketplace, is the entry. A round of posts aimed at search terms is not.
+
+The Mac port is not a dependency of that record. The registry does not build or run the daemon, and a published `server.json` version is immutable, so the Mac binary arrives later as a new package version with a new record. The record may be published when the version it names is the one on npm, and when its description matches that tarball: Linux x86_64 Wayland available, other platforms named on the roadmap. Waiting for M5 is worthwhile only when the first listing should install on a Mac. A Mac `npm install` of today's package is refused by `os` and `cpu`. The public npm index read on 27 December 2026 showed `0.8.0`. The tree is `0.9.4`. The record names a version that is actually published.
+
+### What it connects with, once the runtime is there
+
+`.mcp.json` starts `presence mcp` on stdio. That process is the binding in [`../architecture.md`](../architecture.md): nineteen tools, one JSON object per call, over `presence.sock`. The browser bridge writes that same socket. The plugin does not grow a twentieth tool and does not open a second channel. The first `spawnPresence`, when the socket is down and the gate passes, may start the daemon the way `presence daemon start` does. That start is the runtime they already installed. It is not the installer the card refused to be.
 
 ## PG0 — The repo is the marketplace
 
@@ -85,7 +136,7 @@ The skill that ships is the contract in decisions 8, 9, 10, and 12. Speak the re
 - **PG2.1** `skills/presence/SKILL.md` contains no absolute path, no `WAYLAND_DISPLAY` value, and no voice filename.
 - **PG2.2** The same file is what `setup grok`, `setup claude`, and `setup codex` copy.
 - **PG2.3** The description tells a model to use the plugin for the avatar and the voice, and to leave locate alone while the reader is off.
-- **PG2.4** The skill contains the install prompt in decision 12, says the model does not install the package and does not fetch a voice, and points at `docs/plugin-roadmap.md`.
+- **PG2.4** The skill contains the install card: the four steps and the links under "The install card", says the model does not run npm and does not fetch a voice, and points at `docs/plugin-roadmap.md`. The Mac card omits the Piper and Rhubarb links.
 
 ### Out of scope
 

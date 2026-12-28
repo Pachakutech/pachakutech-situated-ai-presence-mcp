@@ -6,9 +6,12 @@
 //! clock and does not read `PRESENCE_STAGE`. The publisher does.
 
 use crate::speech::faceanim::{shape_target, Cue};
+#[cfg(target_os = "linux")]
 use std::io::{self, ErrorKind};
 use std::os::fd::RawFd;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -472,16 +475,24 @@ pub fn open_from_env() -> StageHub {
         }
         return StageHub::off();
     }
-    let path = stage_socket_path();
-    match StageHub::bind(&path) {
-        Ok(hub) => {
-            println!("[stage] publishing {}", path.display());
-            hub
+    #[cfg(target_os = "linux")]
+    {
+        let path = stage_socket_path();
+        match StageHub::bind(&path) {
+            Ok(hub) => {
+                println!("[stage] publishing {}", path.display());
+                hub
+            }
+            Err(err) => {
+                eprintln!("[stage] bind failed: {err}");
+                StageHub::off()
+            }
         }
-        Err(err) => {
-            eprintln!("[stage] bind failed: {err}");
-            StageHub::off()
-        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        eprintln!("[stage] mac: not bound");
+        StageHub::off()
     }
 }
 
@@ -575,6 +586,7 @@ impl StageHub {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn bind(path: &Path) -> io::Result<Self> {
         let listener = OwnedFd::new(bind_seqpacket(path)?);
         let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
@@ -682,14 +694,17 @@ fn snapshot_from(sample: &StageSample<'_>, values: Vec<f32>, hidden: bool) -> St
     }
 }
 
+#[cfg(target_os = "linux")]
 struct OwnedFd(RawFd);
 
+#[cfg(target_os = "linux")]
 impl OwnedFd {
     fn new(fd: RawFd) -> Self {
         Self(fd)
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for OwnedFd {
     fn drop(&mut self) {
         if self.0 >= 0 {
@@ -699,6 +714,7 @@ impl Drop for OwnedFd {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn bind_seqpacket(path: &Path) -> io::Result<RawFd> {
     if path.exists() {
         std::fs::remove_file(path)?;
@@ -745,6 +761,7 @@ fn bind_seqpacket(path: &Path) -> io::Result<RawFd> {
     Ok(fd)
 }
 
+#[cfg(target_os = "linux")]
 fn sun_len(addr: &mut libc::sockaddr_un, path: &Path) -> io::Result<libc::socklen_t> {
     let bytes = path.as_os_str().as_bytes();
     if bytes.len() + 1 > addr.sun_path.len() {
@@ -761,6 +778,7 @@ fn sun_len(addr: &mut libc::sockaddr_un, path: &Path) -> io::Result<libc::sockle
 }
 
 /// One datagram. `MSG_DONTWAIT | MSG_NOSIGNAL`: a full buffer is `EAGAIN`, not a signal.
+#[cfg(target_os = "linux")]
 pub(crate) fn send_datagram(fd: RawFd, bytes: &[u8]) -> io::Result<()> {
     if bytes.is_empty() {
         return Ok(());
@@ -782,18 +800,21 @@ pub(crate) fn send_datagram(fd: RawFd, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn would_block(err: &io::Error) -> bool {
     err.kind() == ErrorKind::WouldBlock
         || err.raw_os_error() == Some(libc::EAGAIN)
         || err.raw_os_error() == Some(libc::EWOULDBLOCK)
 }
 
+#[cfg(target_os = "linux")]
 enum Send {
     Done,
     Blocked,
     Dead,
 }
 
+#[cfg(target_os = "linux")]
 fn same_face(held: &FaceClip, sent: &FaceClip) -> bool {
     held.clip == sent.clip
         && held.ended == sent.ended
@@ -801,6 +822,7 @@ fn same_face(held: &FaceClip, sent: &FaceClip) -> bool {
         && held.cues == sent.cues
 }
 
+#[cfg(target_os = "linux")]
 fn serve(listener: OwnedFd, shared: Arc<Shared>) {
     let mut peer: Option<OwnedFd> = None;
     let mut scratch = vec![0u8; 4096];
@@ -858,6 +880,7 @@ fn serve(listener: OwnedFd, shared: Arc<Shared>) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn accept_one(listener: RawFd) -> Option<RawFd> {
     let fd = unsafe {
         libc::accept4(
@@ -874,6 +897,7 @@ fn accept_one(listener: RawFd) -> Option<RawFd> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn discard(fd: RawFd, buf: &mut [u8]) -> bool {
     loop {
         let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
@@ -891,6 +915,7 @@ fn discard(fd: RawFd, buf: &mut [u8]) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn send_face(fd: RawFd, shared: &Shared) -> Send {
     let event = shared.face.lock().expect("stage face").clone();
     let Some(mut event) = event else {
@@ -921,6 +946,7 @@ fn send_face(fd: RawFd, shared: &Shared) -> Send {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn send_heat(fd: RawFd, shared: &Shared) -> Send {
     let snap = {
         let mut slot = shared.heat.lock().expect("stage heat");
@@ -962,7 +988,7 @@ fn send_heat(fd: RawFd, shared: &Shared) -> Send {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::io::ErrorKind;

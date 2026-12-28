@@ -11,6 +11,7 @@
 //! whose signatures only moved within two cells holds the same way. Any other
 //! value, including unset, reads the whole frame.
 
+#[cfg(target_os = "linux")]
 use crate::actors::ingress::screen_wlr::WlrScreenSource;
 use crate::actors::ingress::{FrameSource, IngressFrame};
 use crate::screen_heat::{region_read, reordered_field, CellField, CellFieldSlot, DirtyMap, PixelRect};
@@ -19,6 +20,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -823,6 +825,7 @@ fn ocr_frame(frame: &IngressFrame, dir: &std::path::Path) -> Result<Reading, Str
 /// Lazy worker. One copy, one recognizer pass, one posted message. The thread
 /// owns its Wayland connection and drops it while the session is hidden.
 /// The region switch is read once, through `regions_choice`.
+#[cfg(target_os = "linux")]
 pub fn spawn(memory: Arc<TextMemory>, enabled: Arc<AtomicBool>, fields: Arc<CellFieldSlot>) {
     let regions = regions_choice(std::env::var("PRESENCE_SCREEN_REGIONS").ok().as_deref());
     let _ = thread::Builder::new().name("screen-text".into()).spawn(move || {

@@ -15,14 +15,6 @@ ash = { version = "0.38", default-features = false, features = ["loaded", "debug
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Same "dlopen at runtime, don't link at build time" pattern as `ash`
-# above — these compile on any machine, including this one with no
-# compositor or camera, and only fail (with a clear error) when actually
-# run on a machine missing the relevant library/device.
-wayland-client = { version = "0.31", features = ["dlopen"] }
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 # V4L2 needs no client library at all — it's raw ioctl(2) calls against a
 # /dev/videoN file descriptor — so the webcam backend is hand-written
 # against `libc` directly rather than pulling in the `v4l` crate, whose
@@ -35,6 +27,15 @@ libc = "0.2"
 libloading = "0.8"
 # Pure-Rust SHA-256 for splatbind topology-fingerprint validation.
 sha2 = "0.10"
+
+# Linux glass. dlopen at runtime, the same pattern as ash, and absent from
+# the macos check. They fail when the process runs on a machine missing
+# the library.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", features = ["dlopen"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 
 [dev-dependencies]
 # Used only in tests, to assert real struct field offsets (`offset_of!`)
