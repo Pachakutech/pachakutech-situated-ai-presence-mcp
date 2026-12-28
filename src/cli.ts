@@ -10,7 +10,8 @@ import { cpSync, existsSync, accessSync, constants, mkdirSync, writeFileSync } f
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { getBundledDaemonPath } from "./daemonBinary.js";
+import { bundledDaemonFile } from "./daemonBinary.js";
+import { MAC_RITUALS, darwinDoctorRow, launchFor } from "./macRitual.js";
 import { DaemonClient, socketPath } from "./daemonClient.js";
 import { askCommand } from "./command/ask.js";
 import { noteCommand } from "./command/note.js";
@@ -201,21 +202,30 @@ function canAccess(path: string): boolean {
 async function doctor() {
   const checks: Array<[string, boolean, string]> = [];
 
-  checks.push([
-    "Linux x64",
-    process.platform === "linux" && process.arch === "x64",
-    `found ${process.platform} ${process.arch}; this package's daemon is Linux x86_64 only`,
-  ]);
+  const launch = launchFor(process.platform, process.arch, MAC_RITUALS);
+  if (process.platform === "darwin") {
+    checks.push(darwinDoctorRow(process.arch, launch));
+  } else {
+    checks.push([
+      "Linux x64",
+      process.platform === "linux" && process.arch === "x64",
+      `found ${process.platform} ${process.arch}; this package's daemon is Linux x86_64 only`,
+    ]);
+  }
 
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   checks.push(["Node >= 18", nodeMajor >= 18, `found ${process.versions.node}`]);
 
-  try {
-    const daemonPath = getBundledDaemonPath();
-    checks.push(["bundled presence-daemon", true, daemonPath]);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.replaceAll("\n", " ") : String(error);
-    checks.push(["bundled presence-daemon", false, detail]);
+  if (launch.action === "refuse") {
+    checks.push(["bundled presence-daemon", false, launch.note]);
+  } else {
+    try {
+      const daemonPath = bundledDaemonFile(launch.dir);
+      checks.push(["bundled presence-daemon", true, daemonPath]);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message.replaceAll("\n", " ") : String(error);
+      checks.push(["bundled presence-daemon", false, detail]);
+    }
   }
 
   checks.push([
@@ -396,8 +406,13 @@ switch (command) {
     break;
   case "daemon":
     if (sub === "path") {
+      const launch = launchFor(process.platform, process.arch, MAC_RITUALS);
+      if (launch.action === "refuse") {
+        console.error(launch.note);
+        process.exit(1);
+      }
       try {
-        console.log(getBundledDaemonPath());
+        console.log(bundledDaemonFile(launch.dir));
       } catch (error) {
         console.error(error instanceof Error ? error.message : error);
         process.exit(1);

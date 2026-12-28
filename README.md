@@ -237,7 +237,11 @@ npm link
 
 `presence daemon start` runs `native/linux-x64/presence-daemon`. A binary
 left in `daemon/target` is not that file. `scripts/stage-daemon.mjs`
-copies the release build into place. The contributor recipe, including
+copies the release build into place. On darwin that copy is
+`native/darwin-arm64` or `native/darwin-x64`. `presence daemon start`
+there stays refused until the ritual in
+[`docs/plans/presence_on_mac.md`](docs/plans/presence_on_mac.md) is
+written into `src/macRitual.ts`. The contributor recipe, including
 the speech variables, is [`docs/dev/debug_build.txt`](docs/dev/debug_build.txt).
 The overlay and the ingress path are summarized in
 [`daemon/README.md`](daemon/README.md).

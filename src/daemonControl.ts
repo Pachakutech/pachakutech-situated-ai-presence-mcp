@@ -6,7 +6,8 @@ import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { socketPath } from "./daemonClient.js";
-import { getBundledDaemonPath } from "./daemonBinary.js";
+import { bundledDaemonFile } from "./daemonBinary.js";
+import { MAC_RITUALS, launchFor } from "./macRitual.js";
 import { CONNECT_TIMEOUT_MS, socketReachable as reachSocket } from "./reach.js";
 
 const START_TIMEOUT_MS = 5000;
@@ -149,9 +150,15 @@ export async function startDaemon(): Promise<number> {
     return 0;
   }
 
+  const launch = launchFor(process.platform, process.arch, MAC_RITUALS);
+  if (launch.action === "refuse") {
+    console.error(launch.note);
+    return 1;
+  }
+
   let daemonPath: string;
   try {
-    daemonPath = getBundledDaemonPath();
+    daemonPath = bundledDaemonFile(launch.dir);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     return 1;

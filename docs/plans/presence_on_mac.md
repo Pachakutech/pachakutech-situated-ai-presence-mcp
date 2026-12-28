@@ -1,6 +1,6 @@
 # Presence on a Mac
 
-27 December 2026. M0, M1, M2, M3, and M4 are in the daemon tree and are not committed. M5 is not started. M0.2, M1.1–M1.3, M2.1–M2.2, M3.1, and M4.1–M4.2 are still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
+27 December 2026. M0, M1, M2, M3, M4, and the M5 gate are in the tree and are not committed. The ritual list is empty, so the package stays Linux x86_64. M0.2, M1.1–M1.3, M2.1–M2.2, M3.1, M4.1–M4.2, and the ritual on his Mac are still his to run. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
 
 ## Goal
 
@@ -139,6 +139,8 @@ M4.1 and M4.2 pass. Commit titled `mac: avfoundation fills the webcam slot`.
 ### Goal
 
 The Mac binary is published only after a recorded run on his machine.
+
+Status, 27 December 2026. The gate is in the tree and is not committed. `MAC_RITUALS` in `src/macRitual.ts` is empty. Doctor on `darwin` names the platform and the arch, and `presence daemon start` does not exec `native/linux-x64/presence-daemon`. A row that names the machine, the arch, and the four steps makes that arch launch `native/darwin-arm64` or `native/darwin-x64`. The other arch stays refused. `packageFields` of the empty list is `"os": ["linux"]` and `"cpu": ["x64"]`, which is what `package.json` still says. Linux `x64` still resolves `native/linux-x64/presence-daemon`. On this checkout the M5 tests passed, and `tsc` passed. npm was not published. The record of his Mac is still his to write, and the package gains `darwin` in that same change.
 
 ### Decisions
 

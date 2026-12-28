@@ -1,10 +1,27 @@
-// Copies the release presence-daemon into native/linux-x64/ for the npm
-// tarball. Publish-time only: prepublishOnly runs this, npm install does not.
+// Copies the release presence-daemon into native/<platform>-<arch>/.
+// Linux stays native/linux-x64. A darwin Node stages native/darwin-arm64
+// or native/darwin-x64. Publish-time only: prepublishOnly runs this,
+// npm install does not. prepare:package builds dist before this script.
 import { chmod, copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { stagedDaemonRelative } from "../dist/macRitual.js";
 
 const source = resolve("daemon/target/release/presence-daemon");
-const destination = resolve("native/linux-x64/presence-daemon");
+
+function destinationRelative() {
+  const platform = process.env.PRESENCE_STAGE_PLATFORM ?? process.platform;
+  const arch = process.env.PRESENCE_STAGE_ARCH ?? process.arch;
+  if (platform === "darwin") {
+    const relative = stagedDaemonRelative(platform, arch);
+    if (relative === null) {
+      throw new Error(`No stage directory for ${platform} ${arch}.`);
+    }
+    return relative;
+  }
+  return "native/linux-x64/presence-daemon";
+}
+
+const destination = resolve(destinationRelative());
 
 try {
   const sourceStat = await stat(source);

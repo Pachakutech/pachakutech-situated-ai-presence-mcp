@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-export function getBundledDaemonPath(): string {
-  const path = join(here, "..", "native", "linux-x64", "presence-daemon");
+export function bundledDaemonFile(dir: string): string {
+  const path = join(here, "..", "native", dir, "presence-daemon");
 
   if (!existsSync(path)) {
     throw new Error(
@@ -34,4 +34,8 @@ export function getBundledDaemonPath(): string {
   }
 
   return path;
+}
+
+export function getBundledDaemonPath(): string {
+  return bundledDaemonFile("linux-x64");
 }
