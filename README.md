@@ -304,6 +304,71 @@ On Omarchy, [`docs/omarchy.md`](docs/omarchy.md) records an
 `omarchy-mise-install` line that has not been verified. The npm install
 above is the one that matches this tree.
 
+### Neighboring components
+
+The Mac check in [`docs/plans/presence_on_mac.md`](docs/plans/presence_on_mac.md)
+is a check of that machine. Spawn, a point or a breath, a speak, and a
+retire, written down with the machine and the arch. Grok is one caller.
+Claude and Codex are the others. The roadmap uses the same four steps
+for any platform it calls available.
+
+**An agent, on Linux or on a Mac.** Grok, Claude Code, and Codex each install as an ordinary
+program on both systems. The conversation stays on the
+machine.
+
+`npm install` of this package is refused on a Mac today. The published
+binary is Linux x86_64. The agent CLIs come from their own vendors.
+Once `presence` is on `PATH`:
+
+```bash
+presence setup grok
+presence setup claude
+presence setup codex
+```
+
+Each line registers the server with that CLI and copies the skill into
+its skills directory.
+On a Mac the registration can succeed while `presence daemon start`
+still refuses. The tools are there. The body waits on the check above,
+and on a darwin binary in this package.
+
+**A voice.** On Linux user supplies Piper and Rhubarb. The shell that runs
+`presence daemon start` exports `PRESENCE_PIPER_MODEL` and
+`PRESENCE_RHUBARB_BIN` before the process starts. The package does not
+download them. The Mac build simply speaks with the system voice!
+
+**A small model for the sidecar.** Optional. Normal LLM MCP calls need no
+sidecar model, and neither does a citation review if a frontier model is present.
+weights. The browser popup application does. The sidecar is a second
+process which calls an OpenAI-compatible server. This design
+was written around Liquid's LFM3-1.7B, a 4-bit GGUF of about a
+gigabyte:
+[LiquidAI/LFM3-1.7B-GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF).
+The QAD Q4_0 file on that page is the one they train to survive 4-bit.
+llama.cpp needs a build that knows LFM3; their card says b11960
+(v0.8.0) or newer. Any other GGUF that server can load is a fine
+substitute. The package does not fetch weights.
+
+```bash
+llama-server -m LFM3-1.7B-QAD-Q4_0.gguf -ngl 0 --port 8080
+```
+
+`-ngl 0` keeps the model off the GPU on this Linux desk, where the disc
+and the model would share the Iris Xe. On a Mac, Metal is a fine place
+for the same file. It is still a separate process from the daemon.
+
+```bash
+export PRESENCE_LFM3_ENDPOINT=http://127.0.0.1:8080
+export PRESENCE_LFM3_MODEL=<an id that GET /v1/models lists>
+presence sidecar listen
+```
+
+Ollama, or any server with those `/v1` routes, is the same two
+variables. A trailing `/v1` on the endpoint is accepted. `presence
+doctor` says whether the endpoint answers and whether the id is in the
+list. The daemon does not read the variables. With the endpoint unset,
+`sidecar listen` prints `sidecar: endpoint unset` and returns.
+
 
 ## Manifesting and marking
 
