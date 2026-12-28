@@ -281,6 +281,8 @@ impl ScreenPatches {
     /// frame. A job whose picture is missing stays queued. Both samplers are
     /// written once per command buffer: updating one binding between
     /// dispatches would make every dispatch see the last write.
+    /// `webcam_foreign` acquires a dma-buf from its queue. A host image is
+    /// already in `SHADER_READ` and stays on the graphics queue.
     pub fn record(
         &mut self,
         device: &ash::Device,
@@ -289,6 +291,7 @@ impl ScreenPatches {
         webcam: Option<&CaptureView>,
         foreign_queue: u32,
         graphics_queue: u32,
+        webcam_foreign: bool,
     ) {
         if !self.cleared {
             self.clear(device, cmd);
@@ -345,7 +348,7 @@ impl ScreenPatches {
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
 
-        if sample_webcam {
+        if sample_webcam && webcam_foreign {
             VulkanContext::record_dmabuf_transition(
                 device,
                 cmd,
@@ -416,7 +419,7 @@ impl ScreenPatches {
             vk::AccessFlags::SHADER_WRITE,
             vk::AccessFlags::SHADER_READ,
         );
-        if sample_webcam {
+        if sample_webcam && webcam_foreign {
             VulkanContext::record_dmabuf_release(
                 device,
                 cmd,

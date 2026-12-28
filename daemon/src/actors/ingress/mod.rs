@@ -22,6 +22,8 @@ pub mod webcam_v4l2;
 /// Latest RGBA8 frame. The Mac capture thread publishes it; the reader and
 /// the heat sampler each take a copy. The Linux screencopy paths do not.
 pub mod frame_slot;
+/// AVFoundation picture, packed as YUYV. `WebcamMsg` stays the Linux import.
+pub mod camera_frame;
 
 use super::gpu_layout::{AnimatedSplatGpu, FLAG_ACTIVE, FLAG_TEXTURED_BILLBOARD};
 use std::collections::HashMap;

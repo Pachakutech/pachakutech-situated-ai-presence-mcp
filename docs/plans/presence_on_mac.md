@@ -1,6 +1,6 @@
 # Presence on a Mac
 
-27 December 2026. M0, M1, M2, and M3 are in the daemon tree and are not committed. M4 and M5 are not started. M0.2, M1.1–M1.3, M2.1–M2.2, and M3.1 are still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
+27 December 2026. M0, M1, M2, M3, and M4 are in the daemon tree and are not committed. M5 is not started. M0.2, M1.1–M1.3, M2.1–M2.2, M3.1, and M4.1–M4.2 are still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
 
 ## Goal
 
@@ -118,6 +118,8 @@ M3.1 and M3.2 pass. Commit titled `mac: the system voice, and a jaw that moves w
 ### Goal
 
 The webcam slot has a picture from AVFoundation.
+
+Status, 27 December 2026. The camera is in the daemon tree and is not committed. The picture is `CameraFrame`, packed YUYV, and `OverlayGpu::upload_camera` writes it into the image the webcam shader already samples. On this checkout the `camera_frame` tests passed, and `cargo check` of the Linux daemon passed. M4.1 and M4.2 are still a check on his Mac. `mac_camera.rs` is `target_os = "macos"`, so this desk did not typecheck AVFoundation.
 
 ### Decisions
 

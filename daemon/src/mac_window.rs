@@ -1,6 +1,7 @@
 //! Disc window. A non-activating panel, click-through except on a mark.
 //! MoltenVK presents the same swapchain the Linux layer uses. ScreenCaptureKit
-//! fills the shared-memory frame. The system voice is AVSpeechSynthesizer.
+//! fills the shared-memory frame. AVFoundation fills the webcam slot.
+//! The system voice is AVSpeechSynthesizer.
 
 use crate::avatar::AvatarActor;
 use crate::avatar_expand::AvatarExpand;
@@ -217,6 +218,11 @@ fn run() -> Result<(), Stop> {
         crate::screen_text::spawn_from_slot(text_memory.clone(), frames.clone(), gpu.heat_field_slot());
     }
 
+    let cameras = crate::actors::ingress::camera_frame::CameraSlot::new();
+    let mut camera_seen = 0u64;
+    let mut camera_fault = false;
+    let (_camera_ok, _camera) = crate::mac_camera::open(cameras.clone());
+
     send0::<()>(disc.panel, sel("orderFrontRegardless"));
 
     let mut placement = crate::placement::Placement::sized(left, top, side);
@@ -316,9 +322,33 @@ fn run() -> Result<(), Stop> {
             gpu.upload_screen(&frame);
             got = true;
         }
+        let mut cam = false;
+        if let Some(frame) = cameras.poll(&mut camera_seen) {
+            match gpu.upload_camera(&vk, &frame) {
+                Ok(first) => {
+                    cam = true;
+                    if first {
+                        println!(
+                            "{}",
+                            crate::actors::ingress::camera_frame::camera_started_line(
+                                frame.width,
+                                frame.height,
+                                frame.yuyv.len(),
+                            )
+                        );
+                    }
+                }
+                Err(e) => {
+                    if !camera_fault {
+                        camera_fault = true;
+                        eprintln!("[webcam] {e}");
+                    }
+                }
+            }
+        }
         let present_due = last_present.elapsed() >= PRESENT_INTERVAL;
         let sized = gpu.layer_extent().width == want as u32 && gpu.layer_extent().height == want as u32;
-        if sized && (got || avatar_due || present_due) {
+        if sized && (got || cam || avatar_due || present_due) {
             let (bx, by) = seat;
             let rect = ns_frame(&geom, bx, by, want);
             if rect != placed_rect {

@@ -28,7 +28,8 @@ const OVERLAY_FRAG_SPV: &[u8] =
 /// Webcam buffers imported once. `current` is the index the next patch may
 /// sample. `retire` holds indexes whose sampling fence has signaled and
 /// that can go back to the camera. The camera thread owns the device;
-/// this slot never maps a buffer.
+/// this slot never maps a buffer. `host` is the Mac CPU image and is not
+/// one of those imports.
 struct WebcamSlot {
     images: Vec<DmabufImportedImage>,
     current: Option<usize>,
@@ -38,6 +39,9 @@ struct WebcamSlot {
     /// The capture thread asked to close the device. Imports stay until the
     /// present fence has signaled, then they are destroyed and the ack is sent.
     drop_pending: bool,
+    host: Option<HostCamera>,
+    /// Staging holds a new frame. `draw` copies it before the patch sample.
+    host_pending: bool,
 }
 
 impl Default for WebcamSlot {
@@ -49,6 +53,195 @@ impl Default for WebcamSlot {
             requeue: None,
             failed: false,
             drop_pending: false,
+            host: None,
+            host_pending: false,
+        }
+    }
+}
+
+/// Host R8G8 image of one YUYV frame. The webcam sampler reads it. The
+/// first size sticks: recreating it would free an image the GPU may still
+/// be sampling. A later size is skipped.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct HostCamera {
+    image: vk::Image,
+    image_mem: vk::DeviceMemory,
+    view: vk::ImageView,
+    staging: vk::Buffer,
+    staging_mem: vk::DeviceMemory,
+    staging_ptr: *mut u8,
+    width: u32,
+    height: u32,
+    image_layout: vk::ImageLayout,
+    has_frame: bool,
+    announced: bool,
+    mismatch_logged: bool,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl HostCamera {
+    fn new(vk: &VulkanContext, width: u32, height: u32) -> Result<Self, String> {
+        let device = &vk.device;
+        let width = width.max(1);
+        let height = height.max(1);
+        let image_info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(vk::Format::R8G8_UNORM)
+            .extent(vk::Extent3D { width, height, depth: 1 })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        let image = unsafe { device.create_image(&image_info, None) }
+            .map_err(|e| format!("vkCreateImage (camera) failed: {e:?}"))?;
+        let img_req = unsafe { device.get_image_memory_requirements(image) };
+        let image_mem = alloc_memory(vk, img_req, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+        unsafe { device.bind_image_memory(image, image_mem, 0) }
+            .map_err(|e| format!("vkBindImageMemory (camera) failed: {e:?}"))?;
+
+        let view_info = vk::ImageViewCreateInfo::default()
+            .image(image)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(vk::Format::R8G8_UNORM)
+            .subresource_range(vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            });
+        let view = unsafe { device.create_image_view(&view_info, None) }
+            .map_err(|e| format!("vkCreateImageView (camera) failed: {e:?}"))?;
+
+        let staging_size = (width as vk::DeviceSize) * (height as vk::DeviceSize) * 2;
+        let buf_info = vk::BufferCreateInfo::default()
+            .size(staging_size)
+            .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let staging = unsafe { device.create_buffer(&buf_info, None) }
+            .map_err(|e| format!("vkCreateBuffer (camera staging) failed: {e:?}"))?;
+        let buf_req = unsafe { device.get_buffer_memory_requirements(staging) };
+        let staging_mem = alloc_memory(
+            vk,
+            buf_req,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        )?;
+        unsafe { device.bind_buffer_memory(staging, staging_mem, 0) }
+            .map_err(|e| format!("vkBindBufferMemory (camera staging) failed: {e:?}"))?;
+        let staging_ptr = unsafe { device.map_memory(staging_mem, 0, staging_size, vk::MemoryMapFlags::empty()) }
+            .map_err(|e| format!("vkMapMemory (camera staging) failed: {e:?}"))? as *mut u8;
+
+        Ok(Self {
+            image,
+            image_mem,
+            view,
+            staging,
+            staging_mem,
+            staging_ptr,
+            width,
+            height,
+            image_layout: vk::ImageLayout::UNDEFINED,
+            has_frame: false,
+            announced: false,
+            mismatch_logged: false,
+        })
+    }
+
+    fn write(&mut self, yuyv: &[u8]) -> Result<(), String> {
+        let need = self.width as usize * self.height as usize * 2;
+        if yuyv.len() != need {
+            return Err(format!("camera frame is {} bytes, the upload is {need}", yuyv.len()));
+        }
+        unsafe { std::ptr::copy_nonoverlapping(yuyv.as_ptr(), self.staging_ptr, need) };
+        Ok(())
+    }
+
+    /// UNDEFINED or SHADER_READ → TRANSFER_DST → copy → SHADER_READ.
+    /// The destination stage includes compute, which is what samples YUYV.
+    fn record_upload(&mut self, device: &ash::Device, cmd: vk::CommandBuffer) {
+        let sub = vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        };
+        let (src_stage, src_access) = if self.image_layout == vk::ImageLayout::UNDEFINED {
+            (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty())
+        } else {
+            (
+                vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::AccessFlags::SHADER_READ,
+            )
+        };
+        let to_dst = vk::ImageMemoryBarrier::default()
+            .src_access_mask(src_access)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .old_layout(self.image_layout)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .image(self.image)
+            .subresource_range(sub);
+        unsafe {
+            device.cmd_pipeline_barrier(
+                cmd,
+                src_stage,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_dst],
+            );
+        }
+        let region = vk::BufferImageCopy::default()
+            .image_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .image_extent(vk::Extent3D { width: self.width, height: self.height, depth: 1 });
+        unsafe {
+            device.cmd_copy_buffer_to_image(
+                cmd,
+                self.staging,
+                self.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
+        }
+        let to_sample = vk::ImageMemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::SHADER_READ)
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .image(self.image)
+            .subresource_range(sub);
+        unsafe {
+            device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_sample],
+            );
+        }
+        self.image_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        self.has_frame = true;
+    }
+
+    fn destroy(&mut self, device: &ash::Device) {
+        unsafe {
+            device.destroy_image_view(self.view, None);
+            device.destroy_image(self.image, None);
+            device.free_memory(self.image_mem, None);
+            device.unmap_memory(self.staging_mem);
+            device.destroy_buffer(self.staging, None);
+            device.free_memory(self.staging_mem, None);
         }
     }
 }
@@ -386,15 +579,33 @@ impl OverlayGpu {
         }
     }
 
+    /// The host image, once a frame has been copied into it. Preferred over
+    /// the dma-buf import so a CPU upload is what the shader samples.
+    fn host_ready(&self) -> Option<&HostCamera> {
+        self.webcam.host.as_ref().filter(|cam| cam.has_frame)
+    }
+
     /// Pixel size of the webcam buffer the GPU may sample. None until the
     /// first dequeued frame, so the scheduler does not copy an unfilled buffer.
     pub fn webcam_extent(&self) -> Option<(u32, u32)> {
+        if let Some(cam) = self.host_ready() {
+            return (cam.width > 0 && cam.height > 0).then_some((cam.width, cam.height));
+        }
         let index = self.webcam.current?;
         let image = self.webcam.images.get(index)?;
         (image.width > 0 && image.height > 0).then_some((image.width, image.height))
     }
 
     fn webcam_view(&self) -> Option<crate::screen_patch::CaptureView> {
+        if let Some(cam) = self.host_ready() {
+            return Some(crate::screen_patch::CaptureView {
+                image: cam.image,
+                view: cam.view,
+                width: cam.width,
+                height: cam.height,
+                y_invert: false,
+            });
+        }
         let index = self.webcam.current?;
         let image = self.webcam.images.get(index)?;
         Some(crate::screen_patch::CaptureView {
@@ -631,6 +842,42 @@ impl OverlayGpu {
         Ok(())
     }
 
+    /// Copy one YUYV frame into the host image the webcam shader samples.
+    /// `Ok(true)` the first time bytes were stored. The Linux dma-buf path
+    /// does not call this. A later size is kept off this image.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn upload_camera(
+        &mut self,
+        vk: &VulkanContext,
+        frame: &crate::actors::ingress::camera_frame::CameraFrame,
+    ) -> Result<bool, String> {
+        if frame.width == 0 || frame.height == 0 {
+            return Err("camera frame has no extent".into());
+        }
+        if self.webcam.host.is_none() {
+            self.webcam.host = Some(HostCamera::new(vk, frame.width, frame.height)?);
+        }
+        let announce = {
+            let cam = self.webcam.host.as_mut().expect("camera image");
+            if cam.width != frame.width || cam.height != frame.height {
+                if !cam.mismatch_logged {
+                    cam.mismatch_logged = true;
+                    eprintln!(
+                        "[webcam] camera frame {}x{} does not match the {}x{} upload",
+                        frame.width, frame.height, cam.width, cam.height
+                    );
+                }
+                return Ok(false);
+            }
+            cam.write(&frame.yuyv)?;
+            let announce = !cam.announced;
+            cam.announced = true;
+            announce
+        };
+        self.webcam.host_pending = true;
+        Ok(announce)
+    }
+
     /// SHM path: CPU-side RGBA8 (top-left) → staging buffer. Copied to
     /// the sampled image at the start of the next `draw`.
     pub fn upload_screen(&mut self, frame: &IngressFrame) {
@@ -735,7 +982,15 @@ impl OverlayGpu {
             );
         }
 
+        if self.webcam.host_pending {
+            if let Some(cam) = self.webcam.host.as_mut() {
+                cam.record_upload(&vk.device, self.command_buffer);
+            }
+            self.webcam.host_pending = false;
+        }
+
         let desktop = self.capture_view();
+        let webcam_foreign = self.host_ready().is_none();
         let webcam = self.webcam_view();
         self.patches.record(
             &vk.device,
@@ -744,6 +999,7 @@ impl OverlayGpu {
             webcam.as_ref(),
             vk.dmabuf_src_queue_family,
             vk.graphics_queue_family,
+            webcam_foreign,
         );
 
         let clears = [
@@ -883,6 +1139,10 @@ impl OverlayGpu {
             }
             self.patches.destroy(&vk.device);
             self.heat.destroy(&vk.device);
+            if let Some(cam) = self.webcam.host.as_mut() {
+                cam.destroy(&vk.device);
+            }
+            self.webcam.host = None;
             for image in &mut self.webcam.images {
                 vk.destroy_dmabuf_import(image);
             }
