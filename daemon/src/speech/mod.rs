@@ -10,8 +10,15 @@
 //! ffplay). The face clock starts when the player process is spawned, minus a
 //! tunable `PRESENCE_AUDIO_LATENCY_MS`. This is not sample-accurate; see
 //! docs/plans/avatar-speech-epic-done.md.
+//!
+//! macOS speaks with `AVSpeechSynthesizer`. The jaw stays open for that
+//! utterance and closes when it ends.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 pub mod faceanim;
 pub mod pipeline;
+mod system_voice;
+#[cfg(target_os = "macos")]
+mod mac_synth;
 #[cfg(test)]
 mod tests;
 
@@ -202,6 +209,8 @@ pub struct Speaker {
     board: SpeechBoard,
     finished_pending: bool,
     warned_no_visemes: bool,
+    #[cfg(target_os = "macos")]
+    system: system_voice::SystemVoice,
     pub last_error: Option<String>,
 }
 
@@ -224,7 +233,10 @@ impl Speaker {
             piper_tx: None, piper_rx: None, mouth_tx: None, mouth_rx: None,
             latest: Arc::new(AtomicU64::new(0)), next_id: 1,
             playing: None, course: None, clip_n: 0, face_pending: None, board: SpeechBoard::new(), finished_pending: false,
-            warned_no_visemes: false, last_error: None,
+            warned_no_visemes: false,
+            #[cfg(target_os = "macos")]
+            system: system_voice::SystemVoice::idle(),
+            last_error: None,
         }
     }
 
@@ -290,11 +302,19 @@ impl Speaker {
     }
 
     /// `true` while a clip is playing, or a course has started and not finished.
+    /// On macOS this is the system utterance, from `speak` until it ends.
     pub fn stage_talking(&self) -> bool {
-        if self.playing.is_some() {
-            return true;
+        #[cfg(target_os = "macos")]
+        {
+            return self.system.stage_talking();
         }
-        matches!(&self.course, Some(c) if c.started && !c.done)
+        #[cfg(not(target_os = "macos"))]
+        {
+            if self.playing.is_some() {
+                return true;
+            }
+            matches!(&self.course, Some(c) if c.started && !c.done)
+        }
     }
 
     /// The overlay takes this once per avatar tick. `None` when nothing new happened.
@@ -396,6 +416,12 @@ impl Speaker {
     /// Queue an utterance. Any current audio, face motion, or pending job is cancelled first.
     /// The text is split into sentences. The first clip plays while the next one is prepared.
     pub fn speak(&mut self, text: &str) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            return self.speak_system(text);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
         let normalized = pipeline::normalize_text(text)?;
         let sentences = pipeline::split_sentences(&normalized);
         if sentences.is_empty() { return Err("empty speech text".into()); }
@@ -412,10 +438,18 @@ impl Speaker {
         self.pump();
         self.publish();
         Ok(())
+        }
     }
 
     /// Interrupt: stops audio and face together and cancels any in-flight synthesis.
     pub fn stop(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.stop_system();
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
         let id = self.next_id;
         self.next_id += 1;
         self.latest.store(id, Ordering::SeqCst); // no job carries this id: cancels pending work
@@ -424,10 +458,18 @@ impl Speaker {
         // Even a stop during synthesis ends the utterance, so a speech-held tint can drop.
         self.finished_pending = true;
         self.publish();
+        }
     }
 
     pub fn audio_running(&mut self) -> bool {
-        self.playing.as_mut().and_then(|p| p.child.as_mut()).map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false)
+        #[cfg(target_os = "macos")]
+        {
+            return mac_synth::observe_now().speaking_now;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.playing.as_mut().and_then(|p| p.child.as_mut()).map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false)
+        }
     }
 
     fn start_playback(&mut self, index: usize, bundle: Bundle) {
@@ -572,6 +614,12 @@ impl Speaker {
 
     /// Called once per avatar tick on the render thread. Never blocks.
     pub fn poll(&mut self, morph_names: &[String]) -> SpeechPoll {
+        #[cfg(target_os = "macos")]
+        {
+            return self.poll_system(morph_names);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
         self.accept_messages();
         self.drive();
         self.publish();
@@ -588,6 +636,93 @@ impl Speaker {
             return SpeechPoll::Finished;
         }
         SpeechPoll::Idle
+        }
+    }
+
+    /// One system utterance. `AVSpeechSynthesizer` plays it. The jaw is open
+    /// until that utterance ends.
+    #[cfg(target_os = "macos")]
+    fn speak_system(&mut self, text: &str) -> Result<(), String> {
+        let normalized = pipeline::normalize_text(text)?;
+        let sentences = pipeline::split_sentences(&normalized);
+        if sentences.is_empty() {
+            return Err("empty speech text".into());
+        }
+        mac_synth::speak(&normalized)?;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.latest.store(id, Ordering::SeqCst);
+        self.last_error = None;
+        self.system.begin();
+        self.course = Some(Course {
+            id,
+            sentences: sentences.clone(),
+            next_index: sentences.len(),
+            piper_inflight: None,
+            wav_held: None,
+            rhubarb_inflight: None,
+            cached: None,
+            ready: None,
+            started: true,
+            last_index: Some(0),
+            done: false,
+        });
+        let n = sentences.len();
+        if n == 1 {
+            println!("[speech] system voice (1 sentence)");
+        } else {
+            println!("[speech] system voice ({n} sentences)");
+        }
+        self.publish_system();
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn stop_system(&mut self) {
+        mac_synth::stop();
+        self.system.request_finish();
+        self.course = None;
+        self.publish_system();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn poll_system(&mut self, morph_names: &[String]) -> SpeechPoll {
+        let obs = mac_synth::observe_now();
+        self.system.observe(obs.speaking_now, obs.delegate_heard, obs.ended);
+        let announce = self.system.closing();
+        self.publish_system();
+        match self.system.take_poll() {
+            system_voice::SystemPoll::Talking => SpeechPoll::Active(FaceFrame {
+                jaw_open: system_voice::SYSTEM_JAW_OPEN,
+                morphs: vec![0.0; morph_names.len()],
+            }),
+            system_voice::SystemPoll::Finished => {
+                if announce {
+                    println!("[speech] system voice ended");
+                }
+                SpeechPoll::Finished
+            }
+            system_voice::SystemPoll::Idle => SpeechPoll::Idle,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn publish_system(&mut self) {
+        let view = match &self.course {
+            Some(c) if self.system.stage_talking() => {
+                let sentence = c.sentences.first().cloned().unwrap_or_default();
+                SpeechView {
+                    generation: c.id,
+                    phase: "play",
+                    index: Some(0),
+                    count: c.sentences.len(),
+                    sentence,
+                    sentences: c.sentences.clone(),
+                }
+            }
+            _ => SpeechView { generation: self.latest.load(Ordering::SeqCst), ..SpeechView::idle() },
+        };
+        self.board.publish(view);
     }
 
     /// Record a clip the way `start_playback` does, without starting a player.

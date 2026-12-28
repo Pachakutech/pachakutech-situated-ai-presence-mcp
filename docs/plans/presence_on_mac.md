@@ -1,6 +1,6 @@
 # Presence on a Mac
 
-27 December 2026. M0, M1, and M2 are in the daemon tree and are not committed. M3 through M5 are not started. M0.2, M1.1–M1.3, and M2.1–M2.2 are still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
+27 December 2026. M0, M1, M2, and M3 are in the daemon tree and are not committed. M4 and M5 are not started. M0.2, M1.1–M1.3, M2.1–M2.2, and M3.1 are still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
 
 ## Goal
 
@@ -97,6 +97,8 @@ M2.1 and M2.2 pass. Commit titled `mac: screencapturekit fills the shm frame`.
 ### Goal
 
 A speak on `darwin` is heard in the system voice, and the jaw moves for that utterance.
+
+Status, 27 December 2026. The system voice is in the daemon tree and is not committed. On this checkout the jaw-clock tests passed, and the Linux Piper and Rhubarb speech tests passed. M3.1 is still a check on his Mac. `mac_synth.rs` is `target_os = "macos"`, so this desk did not typecheck `AVSpeechSynthesizer`.
 
 ### Decisions
 

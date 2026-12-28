@@ -1,6 +1,6 @@
 //! Disc window. A non-activating panel, click-through except on a mark.
 //! MoltenVK presents the same swapchain the Linux layer uses. ScreenCaptureKit
-//! fills the shared-memory frame. The system voice is a later ticket.
+//! fills the shared-memory frame. The system voice is AVSpeechSynthesizer.
 
 use crate::avatar::AvatarActor;
 use crate::avatar_expand::AvatarExpand;
