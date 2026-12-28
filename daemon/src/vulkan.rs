@@ -47,19 +47,45 @@ pub struct VulkanContext {
     pub surface_loader: Option<ash::khr::surface::Instance>,
 }
 
+/// Where the swapchain is attached. `None` is the headless init.
+enum HostSurface {
+    /// Headless `VulkanContext::init`. Nothing in the desktop path calls it.
+    #[allow(dead_code)]
+    None,
+    Wayland(*mut vk::wl_display, *mut vk::wl_surface),
+    #[cfg(target_os = "macos")]
+    Metal(*mut std::ffi::c_void),
+}
+
 impl VulkanContext {
     pub fn init() -> Result<Self, String> {
-        Self::init_inner(None)
+        Self::init_inner(HostSurface::None)
     }
 
     pub fn init_for_wayland(
         display: *mut vk::wl_display,
         surface: *mut vk::wl_surface,
     ) -> Result<Self, String> {
-        Self::init_inner(Some((display, surface)))
+        Self::init_inner(HostSurface::Wayland(display, surface))
     }
 
-    fn init_inner(wayland: Option<(*mut vk::wl_display, *mut vk::wl_surface)>) -> Result<Self, String> {
+    /// MoltenVK surface from the panel's `CAMetalLayer`. The loader is the
+    /// platform `libvulkan` `Entry::load` already opens.
+    #[cfg(target_os = "macos")]
+    pub fn init_for_metal(layer: *mut std::ffi::c_void) -> Result<Self, String> {
+        Self::init_inner(HostSurface::Metal(layer))
+    }
+
+    /// One load of the platform Vulkan library. The Mac path calls this
+    /// before it creates a window, so a missing loader never draws.
+    #[cfg(target_os = "macos")]
+    pub fn probe_loader() -> Result<(), String> {
+        unsafe { Entry::load() }
+            .map(|_| ())
+            .map_err(|e| format!("no Vulkan loader found on this system: {e}"))
+    }
+
+    fn init_inner(host: HostSurface) -> Result<Self, String> {
         // SAFETY: `Entry::load` dynamically loads the system Vulkan loader.
         // This is the one place in the whole daemon where "no GPU/driver
         // present" is expected and handled, rather than a bug.
@@ -70,28 +96,65 @@ impl VulkanContext {
             .application_name(c"pachakutech-presence-daemon")
             .api_version(vk::API_VERSION_1_1); // AHardwareBuffer/dma_buf import needs >= 1.1
 
+        let presenting = !matches!(host, HostSurface::None);
+        #[cfg(target_os = "macos")]
+        let metal_host = matches!(host, HostSurface::Metal(_));
         let mut instance_exts: Vec<*const i8> = Vec::new();
-        if wayland.is_some() {
-            instance_exts.push(ash::khr::surface::NAME.as_ptr());
-            instance_exts.push(ash::khr::wayland_surface::NAME.as_ptr());
-        }
+        let instance_flags = match &host {
+            HostSurface::None => vk::InstanceCreateFlags::empty(),
+            HostSurface::Wayland(_, _) => {
+                instance_exts.push(ash::khr::surface::NAME.as_ptr());
+                instance_exts.push(ash::khr::wayland_surface::NAME.as_ptr());
+                vk::InstanceCreateFlags::empty()
+            }
+            #[cfg(target_os = "macos")]
+            HostSurface::Metal(_) => {
+                instance_exts.push(ash::khr::surface::NAME.as_ptr());
+                instance_exts.push(ash::ext::metal_surface::NAME.as_ptr());
+                instance_exts.push(ash::khr::portability_enumeration::NAME.as_ptr());
+                vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
+            }
+        };
         let create_info = vk::InstanceCreateInfo::default()
             .application_info(&app_info)
-            .enabled_extension_names(&instance_exts);
+            .enabled_extension_names(&instance_exts)
+            .flags(instance_flags);
         let instance = unsafe { entry.create_instance(&create_info, None) }
             .map_err(|e| format!("vkCreateInstance failed: {e:?}"))?;
 
-        let (surface, surface_loader) = if let Some((display, wl_surface)) = wayland {
-            let surface_loader = ash::khr::surface::Instance::new(&entry, &instance);
-            let wayland_loader = ash::khr::wayland_surface::Instance::new(&entry, &instance);
-            let info = vk::WaylandSurfaceCreateInfoKHR::default()
-                .display(display)
-                .surface(wl_surface);
-            let surface = unsafe { wayland_loader.create_wayland_surface(&info, None) }
-                .map_err(|e| format!("vkCreateWaylandSurfaceKHR failed: {e:?}"))?;
-            (Some(surface), Some(surface_loader))
-        } else {
-            (None, None)
+        let (surface, surface_loader) = match host {
+            HostSurface::None => (None, None),
+            HostSurface::Wayland(display, wl_surface) => {
+                let surface_loader = ash::khr::surface::Instance::new(&entry, &instance);
+                let wayland_loader = ash::khr::wayland_surface::Instance::new(&entry, &instance);
+                let info = vk::WaylandSurfaceCreateInfoKHR::default()
+                    .display(display)
+                    .surface(wl_surface);
+                let surface = unsafe { wayland_loader.create_wayland_surface(&info, None) }
+                    .map_err(|e| format!("vkCreateWaylandSurfaceKHR failed: {e:?}"))?;
+                (Some(surface), Some(surface_loader))
+            }
+            #[cfg(target_os = "macos")]
+            HostSurface::Metal(layer) => {
+                let surface_loader = ash::khr::surface::Instance::new(&entry, &instance);
+                let metal = ash::ext::metal_surface::Instance::new(&entry, &instance);
+                let info = vk::MetalSurfaceCreateInfoEXT::default()
+                    .layer(layer as *const vk::CAMetalLayer);
+                let mut surface = vk::SurfaceKHR::null();
+                let status = unsafe {
+                    (metal.fp().create_metal_surface_ext)(
+                        metal.instance(),
+                        &info,
+                        std::ptr::null(),
+                        &mut surface,
+                    )
+                };
+                if status != vk::Result::SUCCESS {
+                    unsafe { instance.destroy_instance(None) };
+                    return Err(format!("vkCreateMetalSurfaceEXT failed: {status:?}"));
+                }
+                (Some(surface), Some(surface_loader))
+            }
         };
 
         let physical_devices = unsafe { instance.enumerate_physical_devices() }
@@ -136,8 +199,13 @@ impl VulkanContext {
         // Request the zero-copy extensions when present; fall back cleanly
         // when they're not. Swapchain is required when presenting to the overlay.
         let mut enabled_extensions: Vec<*const i8> = Vec::new();
-        if wayland.is_some() {
+        if presenting {
             enabled_extensions.push(ash::khr::swapchain::NAME.as_ptr());
+        }
+        // MoltenVK requires this on any device that advertises it.
+        #[cfg(target_os = "macos")]
+        if metal_host && has_extension(ash::khr::portability_subset::NAME) {
+            enabled_extensions.push(ash::khr::portability_subset::NAME.as_ptr());
         }
         if supports_dma_buf_import {
             enabled_extensions.push(ash::khr::external_memory_fd::NAME.as_ptr());

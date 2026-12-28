@@ -1,6 +1,6 @@
 # M0 — the crate builds on a Mac
 
-27 December 2026. In the tree, not committed. Linux `cargo check --manifest-path daemon/Cargo.toml` passed on this checkout, and `cargo check --tests` typechecked the Linux tests. M0.2 is still `cargo check --target` for his Mac's triple, on that Mac. Implementation tickets for M0 of [`presence_on_mac.md`](presence_on_mac.md). M1 through M5 stay in that file. Nothing here draws a window, fills a frame, or speaks.
+27 December 2026. In the tree, not committed. Linux `cargo check --manifest-path daemon/Cargo.toml --offline` passed again after M1. M0.2 is still `cargo check --target` for his Mac's triple, on that Mac. Implementation tickets for M0 of [`presence_on_mac.md`](presence_on_mac.md). M1 has replaced the success path of `mac_window::open`. `mac: no display` is the line when the panel cannot be created. M2 through M5 stay in that file. The tickets in this file stop at the compile split.
 
 The milestone acceptance is still M0.1 and M0.2. M0c is the ticket that meets them. M0a and M0b keep the Linux check green on the way there.
 
@@ -147,6 +147,8 @@ mod mac_window;
 ```
 
 `open` prints `mac: no display` to stderr and returns. It does not create an `NSWindow` or an `NSPanel`. M1 replaces this function. The log line is that string, with no extra prefix.
+
+M1 has since replaced that success path in the tree. When the panel cannot be created, `open` still prints that same line and returns. The table below is the M0 record.
 
 In `main`, the `avatar-debug` branch stays where it is and stays shared. Everything after that return moves into `fn run_desktop()`, marked `#[cfg(target_os = "linux")]`. The `use` lines for `Overlay`, `OverlayGpu`, and `VulkanContext` move with it. The statements inside `run_desktop` are the statements that are in `main` today, in the same order. `main` calls `run_desktop()` on Linux.
 

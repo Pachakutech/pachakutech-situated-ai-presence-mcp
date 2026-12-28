@@ -1,6 +1,6 @@
 # Presence on a Mac
 
-26 December 2026. M0 is in the daemon tree and is not committed. M1 through M5 are not started. M0.2 is still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
+27 December 2026. M0 and M1 are in the daemon tree and are not committed. M2 through M5 are not started. M0.2 and M1.1–M1.3 are still a check on his Mac. The Mac row of [`migration_to_mobile_and_mac.md`](migration_to_mobile_and_mac.md), turned into tickets. M0's implementation tickets are [`presence_on_mac_m0.md`](presence_on_mac_m0.md). Andrew can test this machine. Apple Silicon is `darwin` `arm64`. Intel is `darwin` `x64`. The Linux x86_64 package stays the published one until a ritual on his Mac is written down.
 
 ## Goal
 
@@ -36,7 +36,7 @@ A Mac build does not open a Wayland socket and does not ioctl a V4L2 device.
 
 `wayland-client` and the V4L2 webcam path are `cfg(target_os = "linux")`. The Mac side of that split is `cfg(target_os = "macos")`. Rust's `target_os` for these machines is `macos`; the triple still ends in `apple-darwin`. A predicate of `target_os = "darwin"` matches nothing.
 
-The macos path has a window module that logs `mac: no display` when it cannot create the panel, and returns. `cargo check` on the Linux host still builds the Wayland daemon. The Mac check is `cargo check --target aarch64-apple-darwin` or `x86_64-apple-darwin` on a Mac, where the SDK exists. This Linux desk is not required to cross-compile.
+The macos path has a window module that logs `mac: no display` when it cannot create the panel, and returns. M1 is that module's success path. `cargo check` on the Linux host still builds the Wayland daemon. The Mac check is `cargo check --target aarch64-apple-darwin` or `x86_64-apple-darwin` on a Mac, where the SDK exists. This Linux desk is not required to cross-compile.
 
 `StageHub::bind` is part of the same check. It calls `eventfd` and `accept4`, which the libc crate does not provide on macos, so the listen path is cfg'd with the Wayland code. The tickets do not port the stage socket. M0a, M0b, and M0c are [`presence_on_mac_m0.md`](presence_on_mac_m0.md).
 
@@ -54,6 +54,8 @@ M0a, M0b, and M0c have landed. M0.1 and M0.2 pass on M0c. That commit is titled 
 ### Goal
 
 The gaussian disc appears on the Mac desktop, passes clicks, and takes no keyboard focus. A mark's rectangle takes the click.
+
+Status, 27 December 2026. The window is in the daemon tree and is not committed. On this checkout, `cargo check --manifest-path daemon/Cargo.toml --offline` passed, and the `mac_geom` tests passed. M1.1–M1.3 are still a check on his Mac. The hover row and the document arrows stay on the Wayland glass. This ticket does not draw them.
 
 ### Decisions
 

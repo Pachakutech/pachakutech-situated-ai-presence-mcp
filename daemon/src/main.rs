@@ -5,6 +5,8 @@ mod control_row;
 mod document_arrows;
 #[cfg(target_os = "linux")]
 mod overlay;
+mod overlay_gpu;
+mod mac_geom;
 #[cfg(target_os = "macos")]
 mod mac_window;
 mod placement;
@@ -37,25 +39,20 @@ use std::path::PathBuf;
 
 /// Artifact ingest keeps the low slots. The avatar cloud is uploaded at
 /// `ARTIFACT_SLOTS` and is not handed out by the registry.
-#[cfg(target_os = "linux")]
 const ARTIFACT_SLOTS: u32 = 4096;
-#[cfg(target_os = "linux")]
 const AVATAR_SLOTS: u32 = 50_000;
-#[cfg(target_os = "linux")]
 const PIPELINE_CAPACITY: u32 = ARTIFACT_SLOTS + AVATAR_SLOTS;
 
 /// PRESENCE_AVATAR_AUTOLOAD=1: show the avatar with demo sway as soon as the
 /// daemon starts (the old dev behaviour). Default: the avatar appears only
 /// while a presence (spawnPresence) owns it; otherwise the layer shows the
 /// idle hyperbubble disc.
-#[cfg(target_os = "linux")]
 fn avatar_autoload() -> bool {
     matches!(std::env::var("PRESENCE_AVATAR_AUTOLOAD").as_deref(), Ok("1") | Ok("true") | Ok("yes"))
 }
 
 /// The manifest this process skins. The environment is read once, here,
 /// before `AvatarActor::load`. A live presence keeps that body.
-#[cfg(target_os = "linux")]
 fn avatar_manifest() -> PathBuf {
     let over = std::env::var("PRESENCE_AVATAR_MANIFEST").ok().filter(|s| !s.is_empty());
     resolve_avatar_manifest(over.as_deref())
@@ -64,7 +61,6 @@ fn avatar_manifest() -> PathBuf {
 /// `PRESENCE_AVATAR_MANIFEST` naming an ACE bundle is not the skinned body.
 /// Log once and use the path this function would have chosen with the
 /// variable unset. A `Legacy` or `local_gaussian` override is that file.
-#[cfg(any(test, target_os = "linux"))]
 fn resolve_avatar_manifest(override_path: Option<&str>) -> PathBuf {
     let desktop = desktop_manifest();
     let Some(over) = override_path else { return desktop };
@@ -76,7 +72,6 @@ fn resolve_avatar_manifest(override_path: Option<&str>) -> PathBuf {
     path
 }
 
-#[cfg(any(test, target_os = "linux"))]
 fn desktop_manifest() -> PathBuf {
     // Absolute path baked in at build time. On the machine that compiled this
     // binary it is the checkout's assets/, so an export is what the next start
@@ -99,7 +94,6 @@ fn desktop_manifest() -> PathBuf {
 /// True only when the file parses and its backend is `ace_omniverse`.
 /// A missing file, bad JSON, or any other backend stays on that path so
 /// `AvatarActor::load` reports the failure.
-#[cfg(any(test, target_os = "linux"))]
 fn manifest_path_is_ace(path: &std::path::Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else { return false };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
